@@ -14,15 +14,8 @@ class API extends RESTful
             $this->addReturnData(array('time_zone_name'=>date_default_timezone_get()));
             $this->addReturnData(array('time_zone'=>$this->core->system->time_zone));
             $this->addReturnData(array('output_format'=>$this->core->system->format));
-
-            if(isset($_GET['fingerprint']))
-                $this->addReturnData(array('fingerprint'=>$this->core->system->getRequestFingerPrint()));
-
-            if(isset($_GET['headers']))
-                $this->addReturnData(array('headers'=>$this->getHeaders()));
-            if(isset($_GET['vars']))
-                $this->addReturnData(array('vars'=>$_SERVER));
-
+            // 8.5.30: the fingerprint, headers and vars parameters were removed. vars returned $_SERVER
+            // (runtime tokens such as S2A_ACCESS_TOKEN and X-AppEngine-API-Ticket) to anonymous callers.
         }
     }
 }

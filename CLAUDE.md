@@ -706,15 +706,12 @@ $data = $core->loadClass('DataStore', $params);  // Cached instance
 
 ## Framework APIs Reference
 
-The framework provides built-in APIs (accessed via `/_*` prefix):
-- `/_ah` - App Engine health checks
-- `/_dbproxy` - Database proxy with token auth
-- `/_config` - Configuration inspection
-- `/_crypt` - Encryption/decryption utilities
-- `/_google` - Google API integrations
-- `/_pubsub` - Pub/Sub operations
-- `/_eval` - Dynamic code evaluation (dev only)
-- `/queue` - Cloud Tasks queue handler (special routing)
+The framework provides only three built-in APIs (`src/api/`):
+- `/_ah` - App Engine warmup and inbound mail
+- `/_version` - framework version and time zone (no request or server data)
+- `/queue` - Cloud Tasks queue handler (special routing; project, region and queue come only from the environment)
+
+Since 8.5.29/8.5.30 the test and diagnostic handlers (`/_dsproxy`, `/_dbproxy`, `/_pubsub`, `/_google`, `/_upload`, `/_crypt`, `/_token`, `/_security`…) no longer exist: they answered anonymous callers. Do not add a `/_*` handler that runs without authentication.
 
 ## Git Workflow
 

@@ -61,14 +61,18 @@ class API extends RESTful
         //endregion
 
         //region VERIFY PROJECT_ID,LOCATION_ID,QUEUE_ID or return error if they can not be set
-        if(!$project_id = $this->getFormParamater('_project_id')?:getenv('PROJECT_ID'))
-            return($this->setErrorFromCodelib('system-error','missing PROJECT_ID form param or env_var'));
+        // 8.5.30: taken only from the environment. The caller can no longer choose the project, region or queue
+        // (_project_id, _location_id and _queue_id are ignored and not forwarded to the queued call).
+        foreach (['_project_id','_location_id','_queue_id'] as $_ignored) unset($this->formParams[$_ignored]);
 
-        if(!$location_id = $this->getFormParamater('_location_id')?:getenv('LOCATION_ID'))
-            return($this->setErrorFromCodelib('system-error','missing LOCATION_ID form param or env_var'));
+        if(!$project_id = getenv('PROJECT_ID'))
+            return($this->setErrorFromCodelib('system-error','missing PROJECT_ID env_var'));
 
-        if(!$queue_id = $this->getFormParamater('_queue_id')?:getenv('QUEUE_ID'))
-            return($this->setErrorFromCodelib('system-error','missing QUEUE_ID form param or env_var'));
+        if(!$location_id = getenv('LOCATION_ID'))
+            return($this->setErrorFromCodelib('system-error','missing LOCATION_ID env_var'));
+
+        if(!$queue_id = getenv('QUEUE_ID'))
+            return($this->setErrorFromCodelib('system-error','missing QUEUE_ID env_var'));
         //endregion
 
 
