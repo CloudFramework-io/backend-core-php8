@@ -709,7 +709,6 @@ $data = $core->loadClass('DataStore', $params);  // Cached instance
 The framework provides built-in APIs (accessed via `/_*` prefix):
 - `/_ah` - App Engine health checks
 - `/_dbproxy` - Database proxy with token auth
-- `/_dsproxy` - Datastore proxy operations
 - `/_config` - Configuration inspection
 - `/_crypt` - Encryption/decryption utilities
 - `/_google` - Google API integrations
