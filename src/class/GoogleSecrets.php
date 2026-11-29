@@ -2,7 +2,7 @@
 // CLOUD Documentum:
 //   DevGroup: /cf/products/cloud-development
 //   DevUnit: /php/classes/Core7/CoreSecurity, /cloud-development/frameworks/php
-//   Activities: 5630949161435136
+//   Activities: 5630949161435136, 4897043084738560
 use Google\Cloud\SecretManager\V1\Replication;
 use Google\Cloud\SecretManager\V1\Replication\Automatic;
 use Google\Cloud\SecretManager\V1\Client\SecretManagerServiceClient;
@@ -37,16 +37,25 @@ if (!defined ("_GoogleSecrets_CLASS_") ) {
         var $client = null;
         var $project_id = null;
         var $project_path = null;
+        /** @var string transport used by SecretManagerServiceClient: 'rest' (default) or 'grpc'. See core.gcp.secrets.transport */
+        var $transport = 'rest';
 
         function __construct(Core7 &$core)
         {
             $this->core = $core;
+
+            // Transport for SecretManagerServiceClient. gRPC causes infinite recursion (Maximum call stack size reached)
+            // reading secrets in PHP 8.5, the same way the framework already forces 'rest' for the logger and datastore in
+            // dispatcher.php. Default is 'rest'; grpc only if core.gcp.secrets.transport is explicitly 'grpc'. Resolved before
+            // the project_id check so getSecretByName() (which does not need a project_id) also builds its client with it.
+            $this->transport = ($this->core->config->get('core.gcp.secrets.transport')=='grpc')?'grpc':'rest';
+
             if(getenv('PROJECT_ID')) $this->project_id = getenv('PROJECT_ID');
             if($this->core->config->get('core.gcp.project_id')) $this->project_id = $this->core->config->get('core.gcp.project_id');
             if($this->core->config->get('core.gcp.secrets.project_id')) $this->project_id = $this->core->config->get('core.gcp.secrets.project_id');
 
             if(!$this->project_id) return($this->addError('params-error','Missing PROJECT_ID env_var or core.gcp.project_id, core.gcp.secrets.project_id config vars'));
-            $this->client = new SecretManagerServiceClient();
+            $this->client = new SecretManagerServiceClient(['transport'=>$this->transport]);
             $this->project_path = $this->client->projectName($this->project_id);
         }
 
@@ -154,7 +163,7 @@ if (!defined ("_GoogleSecrets_CLASS_") ) {
                 return($this->addError('params-error','The version name must be projects/{project}/secrets/{secret}/versions/{version}'));
 
             try {
-                if(!$this->client) $this->client = new SecretManagerServiceClient();
+                if(!$this->client) $this->client = new SecretManagerServiceClient(['transport'=>$this->transport]);
                 $request = (new AccessSecretVersionRequest())->setName($version_name);
                 /** @var AccessSecretVersionResponse $response */
                 $response = $this->client->accessSecretVersion($request);

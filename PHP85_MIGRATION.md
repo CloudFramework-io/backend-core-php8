@@ -23,6 +23,12 @@ The framework codebase was swept against the official PHP 8.5 migration guide (d
 | Dead `create_function()` in comment block | (hygiene) | `src/class/CloudSQL.php` | Commented-out block removed. |
 | Missing `php` constraint | (hygiene) | `composer.json` | Added `"php": ">=8.4"` (supported minimum per project policy). |
 
+### Runtime fix — Secret Manager gRPC recursion on PHP 8.5 (8.5.31)
+
+Reading a secret from Secret Manager with the **gRPC** transport overflows the stack on PHP 8.5 (`security-cache-keys-secret-unavailable: … could not be read (Error: Maximum call stack size reached. Infinite recursion?)`), the same failure the framework already avoids for the **logger** and **datastore** in `dispatcher.php` by forcing `transport=rest`. It is not a compile-time deprecation, so `php -l` cannot catch it; it surfaces only at runtime and hits harder under higher concurrency (less stack). Because `cache_keys_secret` is read on every request of a managed runtime, it made the whole app 503 on a php85 service (discovered migrating freeme, INC-2026-002), and it affects **every app** that migrates to php85.
+
+`src/class/GoogleSecrets.php` now builds `SecretManagerServiceClient` with an explicit transport in both instantiations (constructor and `getSecretByName()`): `core.gcp.secrets.transport`, **default `rest`**, `grpc` only if set explicitly — mirroring `core.logger.transport` / `core.datastore.transport`.
+
 ## Fixes applied (vendored libraries — minimal patch, no version upgrade)
 
 Vendored **Twig 1.x** (`src/lib/Twig/`) and **Parsedown** (`src/lib/Parsedown.php`) concentrated all remaining compile-time deprecations (30 unique):
