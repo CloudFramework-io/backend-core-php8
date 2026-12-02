@@ -3485,14 +3485,17 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         /**
          * Since 8.5.32: the key that a call to /queue must send in the header X-CF-QUEUE-KEY, and that
          * CoreRequest adds by itself to the calls to /queue/ of the hosts of the application (CoreRequest::isQueueKeyTarget()).
-         * Read from the env var CF_QUEUE_KEY or, without it, from the config-var core.queue.key. A key shorter than
+         * Read from the env var CF_QUEUE_KEY (process environment or the env_vars secret, CoreConfig::getEnvVar()) or,
+         * without it, from the config-var core.queue.key. A key shorter than
          * QUEUE_KEY_MIN_LENGTH characters is not used. Never log or return the value.
          * @param string|null $reason out: null when there is a key, 'not-configured' or 'too-short' otherwise
          * @return string|null the key, or null when there is no usable key (then /queue rejects every call)
          */
         public function getQueueKey(?string &$reason = null): ?string
         {
-            $key = getenv('CF_QUEUE_KEY');
+            // getEnvVar(): the process environment first and then the env_vars secret (core.gcp.secrets.env_vars), the
+            // same place as CF_ENCRYPT_KEY. getenv() alone does not see the variables of that secret.
+            $key = $this->core->config->getEnvVar('CF_QUEUE_KEY');
             if(!is_string($key) || trim($key) === '') $key = $this->core->config->get('core.queue.key');
             $key = is_string($key) ? trim($key) : '';
             if($key === '') { $reason = 'not-configured'; return null; }

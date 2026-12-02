@@ -161,6 +161,12 @@ $r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_CONFIG_KEY_0123456789'], ['cor
 check('without CF_QUEUE_KEY the config-var core.queue.key is used', $r['status'] === 200 && count($r['tasks']) === 1, $r['json']);
 $r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_CONFIG_KEY_0123456789'], ['core.queue.key'=>'SYNTH_CONFIG_KEY_0123456789']);
 check('CF_QUEUE_KEY takes precedence over core.queue.key', $r['status'] === 401);
+$core->config->data['env_vars'] = ['CF_QUEUE_KEY'=>'SYNTH_SECRET_ENV_KEY_0123456789'];
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_SECRET_ENV_KEY_0123456789'], [], ['CF_QUEUE_KEY'=>'']);
+check('CF_QUEUE_KEY of the env_vars secret (CoreConfig::getEnvVar) is used when the process has none', $r['status'] === 200 && count($r['tasks']) === 1, $r['json']);
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_SECRET_ENV_KEY_0123456789']);
+check('the process environment takes precedence over the env_vars secret', $r['status'] === 401);
+unset($core->config->data['env_vars']);
 //endregion
 
 //region b) _interactive and _extra_headers
