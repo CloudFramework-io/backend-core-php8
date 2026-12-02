@@ -180,11 +180,24 @@ class SynthStaleEnvVarsConfig extends CoreConfig {
 }
 $stub = (new ReflectionClass('SynthStaleEnvVarsConfig'))->newInstanceWithoutConstructor();
 $rc = new ReflectionClass('CoreConfig');
-foreach ($rc->getProperties() as $prop) { $prop->setAccessible(true); if($prop->isInitialized($real_config)) $prop->setValue($stub, $prop->getValue($real_config)); }
-$reset_flag = function () use ($core) { $p = new ReflectionProperty(get_class($core->security), 'queue_key_env_vars_reloaded'); $p->setAccessible(true); $p->setValue($core->security, false); };
+foreach ($rc->getProperties() as $prop) { if($prop->isInitialized($real_config)) $prop->setValue($stub, $prop->getValue($real_config)); }
+$reset_flag = function () use ($core) { $p = new ReflectionProperty(get_class($core->security), 'queue_key_env_vars_reloaded'); $p->setValue($core->security, false); };
+class SynthMemoryCache extends CoreCache {
+    public array $store = [];
+    function get($key, $expireTime = -1, $hash = '', $cache_secret_key = '', $cache_secret_iv = '') {
+        if(!isset($this->store[$key])) return null;
+        if($expireTime > 0 && time() - $this->store[$key]['t'] > $expireTime) return null;
+        return $this->store[$key]['v'];
+    }
+    function set($key, $object, $hash = null, $cache_secret_key = '', $cache_secret_iv = '') { $this->store[$key] = ['v'=>$object, 't'=>time()]; return true; }
+    function delete($key) { unset($this->store[$key]); return true; }
+}
+$real_cache = $core->cache;
+$core->cache = (new ReflectionClass('SynthMemoryCache'))->newInstanceWithoutConstructor();
 $core->config = $stub;
 $stub->data['env_vars'] = ['OTHER'=>'stale-copy-without-the-key'];
 $stub->data['core.gcp.secrets.env_vars'] = 'synth-env-vars-secret';
+$core->cache->delete(CoreSecurity::QUEUE_KEY_RELOAD_MISS_CACHE);
 $reset_flag();
 $r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_RELOADED_KEY_0123456789'], [], ['CF_QUEUE_KEY'=>'']);
 check('a stale cached env_vars without CF_QUEUE_KEY: the secret is read again and the key is found (200)', $r['status'] === 200 && count($r['tasks']) === 1 && $stub->reloads === 1, $r['json'].' reloads='.$stub->reloads);
@@ -193,10 +206,19 @@ check('the reload happens at most once per request (no second read in the same r
 $stub->secret_has_key = false; $stub->data['env_vars'] = ['OTHER'=>'x']; $stub->reloads = 0; $reset_flag();
 $r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>SYNTH_KEY], [], ['CF_QUEUE_KEY'=>'']);
 check('the secret really has no key: one reload, then fail closed with 503', $r['status'] === 503 && $stub->reloads === 1 && !$r['tasks'], $r['json']);
+$reset_flag();  // a new request
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>SYNTH_KEY], [], ['CF_QUEUE_KEY'=>'']);
+check('after a reload that found no key, the next request does not read the secret again (miss marker)', $stub->reloads === 1 && $r['status'] === 503, 'reloads='.$stub->reloads);
+$core->cache->store[CoreSecurity::QUEUE_KEY_RELOAD_MISS_CACHE]['t'] -= CoreSecurity::QUEUE_KEY_RELOAD_MISS_TTL + 1; $reset_flag();
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>SYNTH_KEY], [], ['CF_QUEUE_KEY'=>'']);
+check('once the miss marker expires the secret is read again', $stub->reloads === 2, 'reloads='.$stub->reloads);
+$core->cache->delete(CoreSecurity::QUEUE_KEY_RELOAD_MISS_CACHE); $stub->reloads = 0; $reset_flag();
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_CONFIG_KEY_0123456789'], ['core.queue.key'=>'SYNTH_CONFIG_KEY_0123456789'], ['CF_QUEUE_KEY'=>'']);
+check('with core.queue.key configured the secret is not read again', $stub->reloads === 0 && $r['status'] === 200, $r['json'].' reloads='.$stub->reloads);
 $stub->data['core.gcp.secrets.env_vars'] = null; $stub->reloads = 0; $reset_flag();
 $r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>SYNTH_KEY], [], ['CF_QUEUE_KEY'=>'']);
 check('without core.gcp.secrets.env_vars no reload is attempted', $stub->reloads === 0 && $r['status'] === 503);
-$core->config = $real_config; $reset_flag();
+$core->config = $real_config; $core->cache = $real_cache; $reset_flag();
 //endregion
 
 //region b) _interactive and _extra_headers

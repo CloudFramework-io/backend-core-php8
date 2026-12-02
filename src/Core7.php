@@ -2994,6 +2994,9 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         private $encrypt_env_vars_reloaded = false;
         /** @var bool $queue_key_env_vars_reloaded since 8.5.32: getQueueKey() read the env_vars secret again in this request */
         private $queue_key_env_vars_reloaded = false;
+        /** since 8.5.32: cache key and lifetime (seconds) of the marker of a reload of env_vars that did not find CF_QUEUE_KEY */
+        const QUEUE_KEY_RELOAD_MISS_CACHE = 'CoreSecurity.queue_key_reload_miss';
+        const QUEUE_KEY_RELOAD_MISS_TTL = 300;
         /** @var array $notes_sent one-note-per-request control for the encryption notes/warnings */
         private $notes_sent = [];
         /** @var GoogleKMS|null $kms since 8.5.27: GoogleKMS of the v3 format, created the first time it is needed */
@@ -3498,16 +3501,21 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             // getEnvVar(): the process environment first and then the env_vars secret (core.gcp.secrets.env_vars), the
             // same place as CF_ENCRYPT_KEY. getenv() alone does not see the variables of that secret.
             $key = $this->core->config->getEnvVar('CF_QUEUE_KEY');
+            if(!is_string($key) || trim($key) === '') $key = $this->core->config->get('core.queue.key');
             // The env_vars secret is cached per cache namespace and the copies do not expire: a copy cached before
-            // CF_QUEUE_KEY was added to the secret lacks it. Read the secret again without the cache, at most once per
-            // request (it also rewrites the copy of this namespace), like reloadEncryptEnvVars() for CF_ENCRYPT_*.
+            // CF_QUEUE_KEY was added to the secret lacks it. Read the secret again without the cache (it also rewrites
+            // the copy of this namespace), like reloadEncryptEnvVars() for CF_ENCRYPT_*. /queue is reached without
+            // authentication, so the reload is bounded: only when no key is found anywhere, at most once per request,
+            // and not again for QUEUE_KEY_RELOAD_MISS_TTL seconds after a reload that did not find it (a miss marker
+            // in the cache of the namespace; without a working cache it degrades to once per request).
             if((!is_string($key) || trim($key) === '') && !$this->queue_key_env_vars_reloaded
-                && $this->core->config->get('core.gcp.secrets.env_vars')) {
+                && $this->core->config->get('core.gcp.secrets.env_vars')
+                && !$this->core->cache->get(self::QUEUE_KEY_RELOAD_MISS_CACHE, self::QUEUE_KEY_RELOAD_MISS_TTL)) {
                 $this->queue_key_env_vars_reloaded = true;
                 try { $reloaded = $this->core->config->readEnvVarsFromGCPSecrets('','',true); } catch (\Throwable $e) { $reloaded = false; }
                 if($reloaded) $key = $this->core->config->getEnvVar('CF_QUEUE_KEY');
+                if(!is_string($key) || trim($key) === '') $this->core->cache->set(self::QUEUE_KEY_RELOAD_MISS_CACHE, time());
             }
-            if(!is_string($key) || trim($key) === '') $key = $this->core->config->get('core.queue.key');
             $key = is_string($key) ? trim($key) : '';
             if($key === '') { $reason = 'not-configured'; return null; }
             if(strlen($key) < self::QUEUE_KEY_MIN_LENGTH) { $reason = 'too-short'; return null; }
