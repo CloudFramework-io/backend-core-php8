@@ -38,7 +38,7 @@ ob_start(); // Core7 starts a PHP session in terminal mode: no output may be sen
 // RESTful::send() sends the response headers: in a terminal, after the first echo, PHP warns that they were already sent
 set_error_handler(function ($errno, $errstr) { return str_contains($errstr, 'Cannot modify header information'); });
 
-$src = rtrim(getenv('CF_TEST_SRC') ?: __DIR__.'/../src', '/');
+$src = rtrim(realpath(getenv('CF_TEST_SRC') ?: __DIR__.'/../src') ?: '', '/');
 include_once $src.'/Core7.php';
 include_once $src.'/class/RESTful.php';
 //endregion
@@ -226,8 +226,8 @@ putenv('PROJECT_ID=synth-project');
 $core->config->set('core.queue.hosts', ['api.synth.example','API2.Synth.Example']);
 $_SERVER['HTTP_HOST'] = 'current.synth.example:8443';
 $targets = [
-    'https://current.synth.example/queue/x' => true,
-    'http://current.synth.example:8443/queue/x' => true,
+    'https://current.synth.example/queue/x' => false,         // HTTP_HOST is written by the caller: never trusted for a non-loopback host
+    'http://current.synth.example:8443/queue/x' => false,
     'https://synth-project.appspot.com/queue/x' => true,
     'https://api7-dot-synth-project.appspot.com/queue/x?a=1' => true,
     'https://api.synth.example/queue/x' => true,
@@ -252,9 +252,26 @@ foreach ($targets as $url => $expected)
 unset($_SERVER['HTTP_HOST']);
 check('without HTTP_HOST (a script) the current host does not match an empty host', $core->request->isQueueKeyTarget('https://current.synth.example/queue/x') === false);
 
+// a caller-controlled Host header in a managed runtime
+foreach (['GAE_SERVICE','K_SERVICE','FUNCTION_TARGET'] as $runtime_var) {
+    $_SERVER[$runtime_var] = 'synth-service';
+    $_SERVER['HTTP_HOST'] = 'evil.example';
+    check("$runtime_var: Host: evil.example does not make https://evil.example/queue/ a target", $core->request->isQueueKeyTarget('https://evil.example/queue/x') === false);
+    $_SERVER['HTTP_HOST'] = 'localhost:9999';
+    check("$runtime_var: not even Host: localhost (the loopback exception is only for local development)", $core->request->isQueueKeyTarget('http://localhost:9999/queue/x') === false);
+    check("$runtime_var: the configured hosts are still targets", $core->request->isQueueKeyTarget('https://api.synth.example/queue/x') === true && $core->request->isQueueKeyTarget('https://api7-dot-synth-project.appspot.com/queue/x') === true);
+    unset($_SERVER[$runtime_var], $_SERVER['HTTP_HOST']);
+}
+$_SERVER['HTTP_HOST'] = 'localhost:9999';
+check('local development: http://localhost:9999/queue/ with Host: localhost:9999 is a target', $core->request->isQueueKeyTarget('http://localhost:9999/queue/x') === true);
+check('local development: a loopback target that is not the current host is not a target', $core->request->isQueueKeyTarget('http://127.0.0.1:9999/queue/x') === false);
+$_SERVER['HTTP_HOST'] = 'evil.example';
+check('local development: Host: evil.example is not trusted either', $core->request->isQueueKeyTarget('https://evil.example/queue/x') === false);
+unset($_SERVER['HTTP_HOST']);
+
 // a local HTTP server that echoes the request headers
 $router = $tmp_root.'/echo.php';
-file_put_contents($router, '<?php header("Content-Type: application/json"); $h=[]; foreach($_SERVER as $k=>$v) if(strpos($k,"HTTP_")===0) $h[$k]=$v; echo json_encode(["uri"=>$_SERVER["REQUEST_URI"],"headers"=>$h]);');
+file_put_contents($router, '<?php if(preg_match("#^/(queue/)?redirect#", $_SERVER["REQUEST_URI"])) { header("Location: http://localhost:".$_SERVER["SERVER_PORT"]."/landing", true, 302); exit; } header("Content-Type: application/json"); $h=[]; foreach($_SERVER as $k=>$v) if(strpos($k,"HTTP_")===0) $h[$k]=$v; echo json_encode(["uri"=>$_SERVER["REQUEST_URI"],"headers"=>$h]);');
 $port = 0;
 for ($try = 0; $try < 20 && !$port; $try++) {
     $candidate = random_int(20000, 60000);
@@ -287,11 +304,28 @@ else {
         $h = $echo($how, '/queue/synth/x', ['x-cf-queue-key'=>'SYNTH_FORWARDED_VALUE']);
         check("$how(): for /queue/ of ours the configured key replaces the one passed by the caller", ($h['HTTP_X_CF_QUEUE_KEY'] ?? null) === SYNTH_KEY, json_encode($h));
     }
+    // redirects: never followed when the key is attached (call() follows them by default)
+    $core->request->error = false;
+    $raw = $core->request->get("http://127.0.0.1:{$port}/redirect");
+    check('call(): without the key a redirect is still followed (default behaviour kept)', str_contains((string)$raw, '/landing'), (string)$raw);
+    $raw = $core->request->get("http://127.0.0.1:{$port}/queue/redirect");
+    check('call(): with the key attached the redirect is not followed', !str_contains((string)$raw, '/landing') && !str_contains((string)$raw, SYNTH_KEY), (string)$raw);
+    check('call(): the 302 is returned as is', $core->request->getLastResponseCode() == 302, json_encode($core->request->responseHeaders));
+    $raw = $core->request->getCurl("http://127.0.0.1:{$port}/queue/redirect");
+    check('getCurl(): with the key attached the redirect is not followed', !str_contains((string)$raw, '/landing'), (string)$raw);
+
     $_SERVER['HTTP_HOST'] = 'other.synth.example';  // now 127.0.0.1 is a foreign host
     foreach (['call','curl'] as $how) {
         $h = $echo($how, '/queue/synth/x');
         check("$how(): /queue/ of a foreign host does not carry it", !isset($h['HTTP_X_CF_QUEUE_KEY']), json_encode($h));
     }
+    $_SERVER['GAE_SERVICE'] = 'synth-service';      // managed runtime: the current host (127.0.0.1) is not trusted
+    $_SERVER['HTTP_HOST'] = '127.0.0.1:'.$port;
+    foreach (['call','curl'] as $how) {
+        $h = $echo($how, '/queue/synth/x');
+        check("$how(): in App Engine a Host header pointing to the target does not give it the key", !isset($h['HTTP_X_CF_QUEUE_KEY']), json_encode($h));
+    }
+    unset($_SERVER['GAE_SERVICE']);
     $_SERVER['HTTP_HOST'] = '127.0.0.1:'.$port;
     putenv('CF_QUEUE_KEY');
     $h = $echo('call', '/queue/synth/x');

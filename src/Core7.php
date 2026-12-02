@@ -6724,10 +6724,13 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         /**
          * Since 8.5.32: whether $url is a call to /queue/ of a host of this application, the only calls that carry the
          * header X-CF-QUEUE-KEY (see CoreSecurity::getQueueKey()). The path has to start with /queue/ and the host has to
-         * be, compared exactly and without case:
-         *   - the host of the current request ($_SERVER['HTTP_HOST'], without port), with http or https;
-         *   - {PROJECT_ID}.appspot.com or {service-or-version}-dot-{PROJECT_ID}.appspot.com (env var PROJECT_ID), https only;
-         *   - a host of the config-var core.queue.hosts (array, or a comma separated string), https only.
+         * be one of the server configuration, compared exactly and without case, always with https:
+         *   - {PROJECT_ID}.appspot.com or {service-or-version}-dot-{PROJECT_ID}.appspot.com (env var PROJECT_ID);
+         *   - a host of the config-var core.queue.hosts (array, or a comma separated string), e.g. custom domains or the
+         *     regional {PROJECT_ID}.{REGION_ID}.r.appspot.com forms, which can not be derived from the environment.
+         * The host of the current request (HTTP_HOST) is written by the caller and is never trusted in a managed runtime
+         * (CoreSecurity::managedRuntime()). Only in local development, and only when it is localhost, 127.0.0.1 or [::1],
+         * a call to that same host is a target, with http or https.
          * A URL with user info, a backslash, spaces or control characters in it is never a target.
          * @param string $url absolute URL
          * @return bool
@@ -6744,12 +6747,14 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             if(strpos($parts['path'] ?? '', '/queue/') !== 0) return false;
             $host = strtolower(rtrim($parts['host'], '.'));
 
-            // the host of the current request
-            $current_host = strtolower(trim((string)($_SERVER['HTTP_HOST'] ?? '')));
-            $current_host = rtrim(preg_replace('/:\d+$/', '', $current_host), '.');
-            if($current_host !== '' && $host === $current_host) return true;
+            // local development only: the current host when it is a loopback host (HTTP_HOST is never trusted in a managed runtime)
+            if(!CoreSecurity::managedRuntime() && in_array($host, ['localhost','127.0.0.1','[::1]'], true)) {
+                $current_host = strtolower(trim((string)($_SERVER['HTTP_HOST'] ?? '')));
+                $current_host = rtrim(preg_replace('/:\d+$/', '', $current_host), '.');
+                if($host === $current_host) return true;
+            }
 
-            // the other hosts only with https
+            // the hosts of the server configuration, only with https
             if($scheme !== 'https') return false;
             $project_id = getenv('PROJECT_ID');
             $project_id = is_string($project_id) ? strtolower(trim($project_id)) : '';
@@ -6768,13 +6773,16 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         /**
          * Since 8.5.32: the single place where X-CF-QUEUE-KEY is set in an outgoing call (call() and getCurl()). Any
          * X-CF-QUEUE-KEY in $extra_headers is removed, whatever the target, and the configured key is added only when
-         * isQueueKeyTarget($route) and a key is configured.
+         * isQueueKeyTarget($route) and a key is configured. When the key is attached the caller must not follow
+         * redirects ($attached = true): a Location to another host would receive the key.
          * @param string $route absolute URL of the call
          * @param mixed $extra_headers the headers of the call
+         * @param bool|null $attached out: true when the key has been added
          * @return mixed $extra_headers without X-CF-QUEUE-KEY, plus the key when it applies
          */
-        private function applyQueueKeyHeader(string $route, $extra_headers)
+        private function applyQueueKeyHeader(string $route, $extra_headers, ?bool &$attached = null)
         {
+            $attached = false;
             if(is_array($extra_headers)) foreach (array_keys($extra_headers) as $header) {
                 if(is_string($header) && strcasecmp(trim($header), 'X-CF-QUEUE-KEY') === 0) unset($extra_headers[$header]);
             }
@@ -6782,6 +6790,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             if(!($key = $this->core->security->getQueueKey())) return $extra_headers;
             if(!is_array($extra_headers)) $extra_headers = [];
             $extra_headers['X-CF-QUEUE-KEY'] = $key;
+            $attached = true;
             return $extra_headers;
         }
 
@@ -6839,8 +6848,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 unset($extra_headers['ssl']);
             }
             if(false === ($ssl = $this->getSSLOptions($route, $call_ssl))) return false;
-            // since 8.5.32: X-CF-QUEUE-KEY only for /queue/ of the hosts of the application
-            $extra_headers = $this->applyQueueKeyHeader($route, $extra_headers);
+            // since 8.5.32: X-CF-QUEUE-KEY only for /queue/ of the hosts of the application (redirects are never followed here)
+            $extra_headers = $this->applyQueueKeyHeader($route, $extra_headers, $queue_key_attached);
 
 
             // Automatic send header for X-CLOUDFRAMEWORK-SECURITY if it is defined in config
@@ -6897,7 +6906,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             $curl_options = [
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_HEADER => true,            // return headers
-                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_FOLLOWLOCATION => false,   // since 8.5.32 required: a call with X-CF-QUEUE-KEY must never follow a redirect
                 CURLOPT_HTTPHEADER => $options['http']['header'],
                 CURLOPT_CUSTOMREQUEST => $verb
 
@@ -7178,8 +7187,13 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             if(false === ($options['ssl'] = $this->getSSLOptions($route, $call_ssl))) return false;
             //endregion
 
-            //region since 8.5.32: X-CF-QUEUE-KEY only for /queue/ of the hosts of the application
-            $extra_headers = $this->applyQueueKeyHeader($route, $extra_headers);
+            //region since 8.5.32: X-CF-QUEUE-KEY only for /queue/ of the hosts of the application, without following redirects
+            $extra_headers = $this->applyQueueKeyHeader($route, $extra_headers, $queue_key_attached);
+            if($queue_key_attached) {
+                // a Location to another host would receive the key
+                $options['http']['follow_location'] = 0;
+                $options['http']['max_redirects'] = 1;
+            }
             //endregion
 
             //region EVALUATE to add in $options['http']['header'] Connection and Accept
