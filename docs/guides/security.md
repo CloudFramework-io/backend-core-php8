@@ -241,6 +241,35 @@ function main()
 }
 ```
 
+### Queue of Tasks (`/queue`)
+
+**Since 8.5.32 only the servers of the application can create a task with `/queue/<path>`.** `/queue` creates a Cloud Tasks (App Engine) task that calls `<path>` of the same application. Before 8.5.32 it required no authentication, had an interactive mode (`_interactive`) that called the path at once and returned its answer, and forwarded every incoming `X-*` header plus any header named in `_extra_headers`.
+
+- **Key.** The call has to send `X-CF-QUEUE-KEY` with the key of the server: the env var `CF_QUEUE_KEY` or, without it, the config-var `core.queue.key` (at least 16 characters; compared with `hash_equals`). A missing or wrong header is `401 security-error`. A server without a usable key rejects every call with `503 queue-key-not-configured` (fail closed). The key is never logged nor returned. `$this->core->security->getQueueKey()` returns it.
+- **CoreRequest sends it by itself.** `$this->core->request->get/post/put/patch/delete` (and their `*_json_decode`) and `getCurl()` add `X-CF-QUEUE-KEY` only when the path starts with `/queue/` and the host is one of the application, compared exactly and without case (`CoreRequest::isQueueKeyTarget()`): the host of the current request (`HTTP_HOST`, http or https), `{PROJECT_ID}.appspot.com`, `{service}-dot-{PROJECT_ID}.appspot.com` and the hosts of `core.queue.hosts`, these last ones only with https. Any `X-CF-QUEUE-KEY` passed in `$extra_headers` is removed for every other target, so forwarding the incoming headers never sends the key outside.
+- **Interactive mode removed.** A call with `_interactive` answers `400 params-error` ("interactive mode has been removed") and nothing is called. `_extra_headers` is ignored.
+- **Headers of the task.** Only application `X-*` headers are forwarded (`X-DS-TOKEN`, `X-WEB-KEY`…). Never `X-AppEngine-*`, `X-Google-*`, `X-Forwarded-*`, `X-Cloud-*`, `X-CloudTasks-*` nor `X-CF-QUEUE-KEY`. The target endpoint still applies its own authentication.
+- **Queue.** The config-var `core.queue.queue_id` (it can change per worker with the `beginurl:` condition of the configuration) or, without it, the env var `QUEUE_ID`. Project and region only from `PROJECT_ID` and `LOCATION_ID`. `_project_id`, `_location_id` and `_queue_id` are ignored (since 8.5.30). `_appengine_service` has to be a valid service name.
+- **Errors of Cloud Tasks.** When the task can not be created the answer is `503 queue-task-not-created`; the detail goes only to the log of the server.
+- **A task runs once.** When a request is a task created by `/queue` (marker `cloudframework_queued` and header `X-AppEngine-QueueName`) and `X-AppEngine-TaskExecutionCount` is greater than 0, the endpoint is not run: the answer is `200 already-executed` and a warning `queue_task_already_executed` is logged (`RESTful::queuedTaskAlreadyExecuted()`, called by `Core7::dispatch()` before `main()`). An attempt that never reached the endpoint has an execution count of 0 and runs. Opt-out per application with `"core.queue.single_execution": false`. Tasks not created by `/queue` are not affected.
+
+Before upgrading, set the key in every service that calls or serves `/queue` (the same value in all of them):
+
+```yaml
+# app.yaml
+env_variables:
+  CF_QUEUE_KEY: "<random value of at least 16 characters, e.g. openssl rand -hex 32>"
+```
+
+```json
+{
+  "core.queue.hosts": ["api.example.com"],
+  "core.queue.queue_id": "default"
+}
+```
+
+Prefer the env var (or a secret loaded into it) to `core.queue.key` in a `config.json` kept in a repository.
+
 ### HTTP Basic Authentication
 
 ```php

@@ -2,7 +2,7 @@
 // CLOUD Documentum:
 //   DevGroup: /cf/products/cloud-development
 //   DevUnit: /php/classes/Core7/CoreSecurity, /php/classes/Core7/CoreCache, /cloud-development/frameworks/php
-//   Activities: 5630949161435136, 4822239115739136, 6651158731161600
+//   Activities: 5630949161435136, 4822239115739136, 6651158731161600, 5125911624286208
 /**
  * Core classes developed in ^PHP8.1 to be used to develop APIs, Scripts, Web Pages
  *
@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.31';  // 2026-11-29
+        var $_version = '8.5.32';  // 2026-12-02
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -459,6 +459,10 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                                 $__codes[$key] = $this->api->codeLibError[$key] . ', ' . $value;
                             }
                             $this->api->addReturnData($__codes);
+                        }
+                        // since 8.5.32: a task created by /queue runs only once (RESTful::queuedTaskAlreadyExecuted())
+                        elseif (method_exists($this->api,'queuedTaskAlreadyExecuted') && $this->api->queuedTaskAlreadyExecuted()) {
+                            // the endpoint is not run
                         } else {
                             $this->api->main();
                         }
@@ -3473,6 +3477,28 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             foreach (['GAE_SERVICE','K_SERVICE','FUNCTION_TARGET'] as $runtime_var)
                 if(array_key_exists($runtime_var,$_SERVER) || getenv($runtime_var)!==false) return true;
             return false;
+        }
+
+        /** Since 8.5.32: minimum length of the key of /queue (see getQueueKey()) */
+        const QUEUE_KEY_MIN_LENGTH = 16;
+
+        /**
+         * Since 8.5.32: the key that a call to /queue must send in the header X-CF-QUEUE-KEY, and that
+         * CoreRequest adds by itself to the calls to /queue/ of the hosts of the application (CoreRequest::isQueueKeyTarget()).
+         * Read from the env var CF_QUEUE_KEY or, without it, from the config-var core.queue.key. A key shorter than
+         * QUEUE_KEY_MIN_LENGTH characters is not used. Never log or return the value.
+         * @param string|null $reason out: null when there is a key, 'not-configured' or 'too-short' otherwise
+         * @return string|null the key, or null when there is no usable key (then /queue rejects every call)
+         */
+        public function getQueueKey(?string &$reason = null): ?string
+        {
+            $key = getenv('CF_QUEUE_KEY');
+            if(!is_string($key) || trim($key) === '') $key = $this->core->config->get('core.queue.key');
+            $key = is_string($key) ? trim($key) : '';
+            if($key === '') { $reason = 'not-configured'; return null; }
+            if(strlen($key) < self::QUEUE_KEY_MIN_LENGTH) { $reason = 'too-short'; return null; }
+            $reason = null;
+            return $key;
         }
 
         /**
@@ -6695,6 +6721,70 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
          */
         function getServiceUrl($path = '') {return $this->defaultServiceUrl($path);}
 
+        /**
+         * Since 8.5.32: whether $url is a call to /queue/ of a host of this application, the only calls that carry the
+         * header X-CF-QUEUE-KEY (see CoreSecurity::getQueueKey()). The path has to start with /queue/ and the host has to
+         * be, compared exactly and without case:
+         *   - the host of the current request ($_SERVER['HTTP_HOST'], without port), with http or https;
+         *   - {PROJECT_ID}.appspot.com or {service-or-version}-dot-{PROJECT_ID}.appspot.com (env var PROJECT_ID), https only;
+         *   - a host of the config-var core.queue.hosts (array, or a comma separated string), https only.
+         * A URL with user info, a backslash, spaces or control characters in it is never a target.
+         * @param string $url absolute URL
+         * @return bool
+         */
+        public function isQueueKeyTarget(string $url): bool
+        {
+            if(preg_match('/[\x00-\x20\x7f\\\\]/', $url)) return false;
+            if(!preg_match('#^(https?)://([^/?\#]*)(.*)$#i', $url, $matches)) return false;
+            $scheme = strtolower($matches[1]);
+            $authority = $matches[2];
+            if($authority === '' || strpos($authority, '@') !== false) return false;
+            $parts = parse_url($url);
+            if(!is_array($parts) || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) return false;
+            if(strpos($parts['path'] ?? '', '/queue/') !== 0) return false;
+            $host = strtolower(rtrim($parts['host'], '.'));
+
+            // the host of the current request
+            $current_host = strtolower(trim((string)($_SERVER['HTTP_HOST'] ?? '')));
+            $current_host = rtrim(preg_replace('/:\d+$/', '', $current_host), '.');
+            if($current_host !== '' && $host === $current_host) return true;
+
+            // the other hosts only with https
+            if($scheme !== 'https') return false;
+            $project_id = getenv('PROJECT_ID');
+            $project_id = is_string($project_id) ? strtolower(trim($project_id)) : '';
+            if($project_id !== '' && preg_match('/^[a-z0-9-]+$/', $project_id)) {
+                if($host === $project_id.'.appspot.com') return true;
+                if(preg_match('/^[a-z0-9-]+-dot-'.preg_quote($project_id, '/').'\.appspot\.com$/', $host)) return true;
+            }
+            $hosts = $this->core->config->get('core.queue.hosts');
+            if(is_string($hosts)) $hosts = explode(',', $hosts);
+            if(is_array($hosts)) foreach ($hosts as $allowed_host) {
+                if(is_string($allowed_host) && $allowed_host !== '' && $host === strtolower(rtrim(trim($allowed_host), '.'))) return true;
+            }
+            return false;
+        }
+
+        /**
+         * Since 8.5.32: the single place where X-CF-QUEUE-KEY is set in an outgoing call (call() and getCurl()). Any
+         * X-CF-QUEUE-KEY in $extra_headers is removed, whatever the target, and the configured key is added only when
+         * isQueueKeyTarget($route) and a key is configured.
+         * @param string $route absolute URL of the call
+         * @param mixed $extra_headers the headers of the call
+         * @return mixed $extra_headers without X-CF-QUEUE-KEY, plus the key when it applies
+         */
+        private function applyQueueKeyHeader(string $route, $extra_headers)
+        {
+            if(is_array($extra_headers)) foreach (array_keys($extra_headers) as $header) {
+                if(is_string($header) && strcasecmp(trim($header), 'X-CF-QUEUE-KEY') === 0) unset($extra_headers[$header]);
+            }
+            if(!$this->isQueueKeyTarget($route)) return $extra_headers;
+            if(!($key = $this->core->security->getQueueKey())) return $extra_headers;
+            if(!is_array($extra_headers)) $extra_headers = [];
+            $extra_headers['X-CF-QUEUE-KEY'] = $key;
+            return $extra_headers;
+        }
+
 
         /**
          * Get cache data for a specific route with optional parameters.
@@ -6749,6 +6839,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 unset($extra_headers['ssl']);
             }
             if(false === ($ssl = $this->getSSLOptions($route, $call_ssl))) return false;
+            // since 8.5.32: X-CF-QUEUE-KEY only for /queue/ of the hosts of the application
+            $extra_headers = $this->applyQueueKeyHeader($route, $extra_headers);
 
 
             // Automatic send header for X-CLOUDFRAMEWORK-SECURITY if it is defined in config
@@ -7084,6 +7176,10 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             }
             $options = $this->default_options;
             if(false === ($options['ssl'] = $this->getSSLOptions($route, $call_ssl))) return false;
+            //endregion
+
+            //region since 8.5.32: X-CF-QUEUE-KEY only for /queue/ of the hosts of the application
+            $extra_headers = $this->applyQueueKeyHeader($route, $extra_headers);
             //endregion
 
             //region EVALUATE to add in $options['http']['header'] Connection and Accept

@@ -709,7 +709,7 @@ $data = $core->loadClass('DataStore', $params);  // Cached instance
 The framework provides only three built-in APIs (`src/api/`):
 - `/_ah` - App Engine warmup and inbound mail
 - `/_version` - framework version and time zone (no request or server data)
-- `/queue` - Cloud Tasks queue handler (special routing; project, region and queue come only from the environment)
+- `/queue` - Cloud Tasks queue handler (special routing). Since 8.5.32 it requires the header `X-CF-QUEUE-KEY` (env var `CF_QUEUE_KEY` or config-var `core.queue.key`; fail closed without it), which `CoreRequest` adds by itself to `/queue/` calls of the application hosts; `_interactive` and `_extra_headers` are gone; the queue is `core.queue.queue_id` or `QUEUE_ID`; a task created by `/queue` runs only once (`core.queue.single_execution`). See docs/guides/security.md, Queue of Tasks.
 
 Since 8.5.29/8.5.30 the test and diagnostic handlers (`/_dsproxy`, `/_dbproxy`, `/_pubsub`, `/_google`, `/_upload`, `/_crypt`, `/_token`, `/_security`…) no longer exist: they answered anonymous callers. Do not add a `/_*` handler that runs without authentication.
 

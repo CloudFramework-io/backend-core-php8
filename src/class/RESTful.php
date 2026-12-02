@@ -2,7 +2,7 @@
 // CLOUD Documentum:
 //   DevGroup: /cf/products/cloud-development
 //   DevUnit: /cloud-development/frameworks/php
-//   Activities: 4822239115739136
+//   Activities: 4822239115739136, 5125911624286208
 
 // CloudSQL Class v10
 if (!defined("_RESTfull_CLASS_")) {
@@ -970,6 +970,41 @@ if (!defined("_RESTfull_CLASS_")) {
         public function getHeaders(): array
         {
             return $this->core->system->getHeaders();
+        }
+
+        /**
+         * Since 8.5.32: a task created by /queue runs only once, even when the endpoint answered with an error.
+         * When this request is a task created by /queue (the marker cloudframework_queued in the query string or in the
+         * body, and the header X-AppEngine-QueueName, which App Engine removes from requests from the internet) and
+         * X-AppEngine-TaskExecutionCount is greater than 0 (a previous attempt reached the endpoint), the endpoint is
+         * not run: the response is 200 with the code already-executed, so that Cloud Tasks does not retry it, and a
+         * warning is logged. Core7::dispatch() calls it before main().
+         * Attempts that never reached the endpoint (no instance available) have an execution count of 0 and run.
+         * Opt-out per application with the config-var core.queue.single_execution = false.
+         * Requests without the marker (tasks not created by /queue, crons, direct calls) are not affected.
+         * @return bool true when the task was already executed and the endpoint must not run
+         */
+        public function queuedTaskAlreadyExecuted(): bool
+        {
+            if($this->core->config->get('core.queue.single_execution') === false) return false;
+            if(empty($this->formParams['cloudframework_queued'])) return false;
+            $queue_name = $_SERVER['HTTP_X_APPENGINE_QUEUENAME'] ?? null;
+            if(!is_string($queue_name) || $queue_name === '') return false;
+            $execution_count = $_SERVER['HTTP_X_APPENGINE_TASKEXECUTIONCOUNT'] ?? null;
+            if(!is_numeric($execution_count) || (int)$execution_count <= 0) return false;
+
+            $this->core->logs->add([
+                'queue' => $queue_name,
+                'task' => (string)($_SERVER['HTTP_X_APPENGINE_TASKNAME'] ?? ''),
+                'execution_count' => (int)$execution_count,
+                'retry_count' => (int)($_SERVER['HTTP_X_APPENGINE_TASKRETRYCOUNT'] ?? 0),
+                'queued_id' => is_string($this->formParams['cloudframework_queued_id'] ?? null) ? $this->formParams['cloudframework_queued_id'] : '',
+                'url' => $this->url,
+            ], 'queue_task_already_executed', 'warning');
+            $this->setReturnStatus(200);
+            $this->setReturnCode('already-executed');
+            $this->addReturnData(['message' => 'This task of the queue was already executed once and it is not run again']);
+            return true;
         }
 
         /**
