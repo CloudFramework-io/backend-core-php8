@@ -167,6 +167,36 @@ check('CF_QUEUE_KEY of the env_vars secret (CoreConfig::getEnvVar) is used when 
 $r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_SECRET_ENV_KEY_0123456789']);
 check('the process environment takes precedence over the env_vars secret', $r['status'] === 401);
 unset($core->config->data['env_vars']);
+
+// A copy of the env_vars secret cached before CF_QUEUE_KEY was added: getQueueKey() reads the secret again, once per request
+$real_config = $core->config;
+class SynthStaleEnvVarsConfig extends CoreConfig {
+    public int $reloads = 0; public bool $secret_has_key = true;
+    public function readEnvVarsFromGCPSecrets($gpc_project_id = '',$gpc_secret_id = '', $reload=false) {
+        $this->reloads++;
+        $this->data['env_vars'] = $this->secret_has_key ? ['CF_QUEUE_KEY'=>'SYNTH_RELOADED_KEY_0123456789'] : ['OTHER'=>'x'];
+        return true;
+    }
+}
+$stub = (new ReflectionClass('SynthStaleEnvVarsConfig'))->newInstanceWithoutConstructor();
+$rc = new ReflectionClass('CoreConfig');
+foreach ($rc->getProperties() as $prop) { $prop->setAccessible(true); if($prop->isInitialized($real_config)) $prop->setValue($stub, $prop->getValue($real_config)); }
+$reset_flag = function () use ($core) { $p = new ReflectionProperty(get_class($core->security), 'queue_key_env_vars_reloaded'); $p->setAccessible(true); $p->setValue($core->security, false); };
+$core->config = $stub;
+$stub->data['env_vars'] = ['OTHER'=>'stale-copy-without-the-key'];
+$stub->data['core.gcp.secrets.env_vars'] = 'synth-env-vars-secret';
+$reset_flag();
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_RELOADED_KEY_0123456789'], [], ['CF_QUEUE_KEY'=>'']);
+check('a stale cached env_vars without CF_QUEUE_KEY: the secret is read again and the key is found (200)', $r['status'] === 200 && count($r['tasks']) === 1 && $stub->reloads === 1, $r['json'].' reloads='.$stub->reloads);
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>'SYNTH_RELOADED_KEY_0123456789'], [], ['CF_QUEUE_KEY'=>'']);
+check('the reload happens at most once per request (no second read in the same request)', $stub->reloads === 1, 'reloads='.$stub->reloads);
+$stub->secret_has_key = false; $stub->data['env_vars'] = ['OTHER'=>'x']; $stub->reloads = 0; $reset_flag();
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>SYNTH_KEY], [], ['CF_QUEUE_KEY'=>'']);
+check('the secret really has no key: one reload, then fail closed with 503', $r['status'] === 503 && $stub->reloads === 1 && !$r['tasks'], $r['json']);
+$stub->data['core.gcp.secrets.env_vars'] = null; $stub->reloads = 0; $reset_flag();
+$r = run_queue([], ['HTTP_X_CF_QUEUE_KEY'=>SYNTH_KEY], [], ['CF_QUEUE_KEY'=>'']);
+check('without core.gcp.secrets.env_vars no reload is attempted', $stub->reloads === 0 && $r['status'] === 503);
+$core->config = $real_config; $reset_flag();
 //endregion
 
 //region b) _interactive and _extra_headers

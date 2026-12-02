@@ -2992,6 +2992,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         private $resolving_encrypt_env_var = false;
         /** @var bool $encrypt_env_vars_reloaded the env_vars secret was already read again without the cache in this request */
         private $encrypt_env_vars_reloaded = false;
+        /** @var bool $queue_key_env_vars_reloaded since 8.5.32: getQueueKey() read the env_vars secret again in this request */
+        private $queue_key_env_vars_reloaded = false;
         /** @var array $notes_sent one-note-per-request control for the encryption notes/warnings */
         private $notes_sent = [];
         /** @var GoogleKMS|null $kms since 8.5.27: GoogleKMS of the v3 format, created the first time it is needed */
@@ -3496,6 +3498,15 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             // getEnvVar(): the process environment first and then the env_vars secret (core.gcp.secrets.env_vars), the
             // same place as CF_ENCRYPT_KEY. getenv() alone does not see the variables of that secret.
             $key = $this->core->config->getEnvVar('CF_QUEUE_KEY');
+            // The env_vars secret is cached per cache namespace and the copies do not expire: a copy cached before
+            // CF_QUEUE_KEY was added to the secret lacks it. Read the secret again without the cache, at most once per
+            // request (it also rewrites the copy of this namespace), like reloadEncryptEnvVars() for CF_ENCRYPT_*.
+            if((!is_string($key) || trim($key) === '') && !$this->queue_key_env_vars_reloaded
+                && $this->core->config->get('core.gcp.secrets.env_vars')) {
+                $this->queue_key_env_vars_reloaded = true;
+                try { $reloaded = $this->core->config->readEnvVarsFromGCPSecrets('','',true); } catch (\Throwable $e) { $reloaded = false; }
+                if($reloaded) $key = $this->core->config->getEnvVar('CF_QUEUE_KEY');
+            }
             if(!is_string($key) || trim($key) === '') $key = $this->core->config->get('core.queue.key');
             $key = is_string($key) ? trim($key) : '';
             if($key === '') { $reason = 'not-configured'; return null; }
