@@ -1111,8 +1111,10 @@ if (!defined("_RESTfull_CLASS_")) {
             //endregion
 
             //region EVALUATE to add Error lines
-            // If I have been called from a queue or from a Cron the response has to be 200 to avoid recalls
-            if ($this->core->security->isCron() || isset($this->formParams['cloudframework_queued'])) {
+            // If I have been called from a queue or from a Cron the response has to be 200 to avoid recalls.
+            // Since 8.5.33 the marker cloudframework_queued counts only in a real task of a queue (CoreSystem::isQueuedTask(),
+            // X-AppEngine-QueueName in App Engine): any caller can write the parameter and turned its errors into a 200.
+            if ($this->core->security->isCron() || (isset($this->formParams['cloudframework_queued']) && CoreSystem::isQueuedTask())) {
                 if ($this->core->errors->lines) {
                     $ret['queued_return_error'] = $this->core->errors->data;
                     $this->error = 0;

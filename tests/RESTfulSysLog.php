@@ -147,6 +147,21 @@ check('the error is not in the logs', !str_contains(json_encode($syslog_lines), 
 check('its keys are not in the logs', !str_contains(json_encode($syslog_lines), 'client_secret'));
 check('it is sent to the queue in queued_return_error', str_contains((string)$response, 'queued_return_error') && str_contains((string)$response, 'SYNTH_SECRET_11'));
 check('the queue receives a 200, to avoid recalls', $api->getReturnStatus() === 200);
+
+// since 8.5.33: in App Engine the marker counts only in a real task of a queue (X-AppEngine-QueueName)
+$_SERVER['GAE_SERVICE'] = 'synth-service';
+$api = new_api();
+$api->formParams = ['cloudframework_queued'=>1];
+$api->setError(['detail'=>'SYNTH_ERROR_12'], 503, 'system-error');
+$api->send(false, true);
+check('in App Engine, a caller that writes cloudframework_queued without being a task keeps its error status', $api->getReturnStatus() === 503, (string)$api->getReturnStatus());
+$_SERVER['HTTP_X_APPENGINE_QUEUENAME'] = 'synth-queue';
+$api = new_api();
+$api->formParams = ['cloudframework_queued'=>1];
+$api->setError(['detail'=>'SYNTH_ERROR_13'], 503, 'system-error');
+$api->send(false, true);
+check('in App Engine, a real task of a queue still receives a 200', $api->getReturnStatus() === 200, (string)$api->getReturnStatus());
+unset($_SERVER['GAE_SERVICE'], $_SERVER['HTTP_X_APPENGINE_QUEUENAME']);
 //endregion
 
 echo "\n".($failures ? "FAILED: {$failures} of {$checks} checks" : "PASSED: {$checks} checks")."\n";
