@@ -671,6 +671,7 @@ $ds = $this->core->loadClass('DataStore', [
 - `values:a,b,c`: Value must be one of the specified options
 - `min:n`: Minimum value/length
 - `max:n`: Maximum value/length
+- `allownull`: The field may be empty. Since 8.5.34, an `integer` or `float` field that declares it and is stored as null is read as `null`, so «not set» and `0` stay different. Without `allownull` a stored null is still read as `0`, as before. A property that the entity does not have is never added to the row.
 
 ---
 

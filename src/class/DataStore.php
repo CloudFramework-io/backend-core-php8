@@ -1,4 +1,8 @@
 <?php
+// CLOUD Documentum:
+//   DevGroup: /cf/products/cloud-development
+//   DevUnit: /cloud-development/frameworks/php
+//   Activities: 6082049928855552
 
 use Google\Cloud\Datastore\DatastoreClient;
 use Google\Cloud\Datastore\Key;
@@ -20,7 +24,7 @@ if (!defined ("_DATASTORECLIENT_CLASS_") ) {
      */
     class DataStore
     {
-        protected $_version = '20250307';
+        protected $_version = '20261208';
         /** @var Core7 $core */
         private $core = null;                   // Core7 reference
         /** @var DatastoreClient|null  */
@@ -1161,6 +1165,33 @@ if (!defined ("_DATASTORECLIENT_CLASS_") ) {
         }
 
         /**
+         * True when the validation string of a field declares allownull (case-insensitive, as one of the
+         * |-separated rules), the same marker DataValidation, CFOs, CloudSQL and DataBQ already read.
+         * @param string|null $validation e.g. "index|allowNull|defaultvalue:null"
+         * @return bool
+         */
+        public static function allowsNull(?string $validation): bool
+        {
+            return (bool)preg_match('/(^|\|)\s*allownull\s*($|\|)/i', (string)$validation);
+        }
+
+        /**
+         * Value of a float or integer property as the reader serves it. Since 8.5.34 a null stored in a field whose
+         * validation declares allownull is served as null, so «not set» and 0 stay different. Any other value, and a
+         * null in a field without allownull, keeps the historical cast (intval / floatval: that null reads as 0).
+         * An absent property never reaches here: transformResult only walks the properties the entity has.
+         * @param mixed $value stored value
+         * @param string $type 'integer' or 'float'
+         * @param string|null $validation validation string of the field in the schema
+         * @return int|float|null
+         */
+        public static function readNumericValue($value, string $type, ?string $validation): int|float|null
+        {
+            if ($value === null && self::allowsNull($validation)) return null;
+            return ($type == 'integer') ? intval($value) : floatval($value);
+        }
+
+        /**
          * Transform Result of a query
          * @param $result
          * @return array|void
@@ -1236,10 +1267,8 @@ if (!defined ("_DATASTORECLIENT_CLASS_") ) {
                                 elseif ($this->schema['props'][$key][1] == 'datetimeiso')
                                     $row[$key] = $value->format('c');
 
-                            } elseif ($this->schema['props'][$key][1] == 'integer')
-                                $row[$key] = intval($value);
-                            elseif ($this->schema['props'][$key][1] == 'float')
-                                $row[$key] = floatval($value);
+                            } elseif ($this->schema['props'][$key][1] == 'integer' || $this->schema['props'][$key][1] == 'float')
+                                $row[$key] = self::readNumericValue($value, $this->schema['props'][$key][1], $this->schema['props'][$key][2] ?? null);
                             elseif ($this->schema['props'][$key][1] == 'datetime' && is_numeric($value) && $value) {
                                 $row[$key] = date('Y-m-d H:i:s',(int)($value/1000000));
                             }
