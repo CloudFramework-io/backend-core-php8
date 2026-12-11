@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.34';  // 2026-12-08
+        var $_version = '8.5.35';  // 2026-12-11
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -6165,14 +6165,16 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         }
 
         /**
-         * Set a $spacename to set/get $objects
+         * Set a $spacename to set/get $objects. Since 8.5.35 the digits of $name are kept: until then they became '_' and
+         * two names that differ only in their digits (cliente1, cliente2) shared the same space, so one tenant could read
+         * the cache of another. Any other character out of A-Z a-z 0-9 _ - is still replaced by '_'.
          * @param string $name
          */
         function setNameSpace(string $name)
         {
             if (strlen($name??'')) {
                 $name = '_' . trim($name);
-                $this->spacename = preg_replace('/[^A-z_-]/', '_', 'CloudFrameWork_' . $this->type . $name);
+                $this->spacename = preg_replace('/[^A-Za-z0-9_-]/', '_', 'CloudFrameWork_' . $this->type . $name);
             }
         }
         /**
