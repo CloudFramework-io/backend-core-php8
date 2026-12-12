@@ -2,7 +2,7 @@
 // CLOUD Documentum:
 //   DevGroup: /cf/products/cloud-development
 //   DevUnit: /php/classes/Core7/CoreSecurity, /php/classes/Core7/CoreCache, /cloud-development/frameworks/php
-//   Activities: 5630949161435136, 4822239115739136, 6651158731161600, 5125911624286208
+//   Activities: 5630949161435136, 4822239115739136, 6651158731161600, 5125911624286208, 4711077778817024
 /**
  * Core classes developed in ^PHP8.1 to be used to develop APIs, Scripts, Web Pages
  *
@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.35';  // 2026-12-11
+        var $_version = '8.5.36';  // 2026-12-12
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -3320,6 +3320,45 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         }
 
         /**
+         * Since 8.5.36 [task:4711077778817024]: whether the daily subkeys of readERPDeveloperEncryptedSubKeys() are used.
+         * config-var core.security.cache_subkeys, then the env var CF_CACHE_SUBKEYS; false, 0, "0", "false", "off" or
+         * "no" switch them off. Default true (as before 8.5.36). The subkey lives in the same cache encrypted with the base
+         * cache keys, so it adds no protection to whoever reads the cache: switching it off removes the request to
+         * api.cloudframework.io every day and its unauthenticated endpoint.
+         * @return bool
+         */
+        public function cacheSubkeysEnabled(): bool
+        {
+            // CoreConfig turns a JSON false into '' (convertTags), so a defined key with '' is false, not «unset»
+            $all = $this->core->config->get();
+            if(is_array($all) && array_key_exists('core.security.cache_subkeys',$all)) {
+                $v = $all['core.security.cache_subkeys'];
+                if($v===null) $v = getenv('CF_CACHE_SUBKEYS');
+                elseif($v==='') return false;
+            } else $v = getenv('CF_CACHE_SUBKEYS');
+            if($v===false || $v===null || $v==='') return true;
+            if(is_bool($v)) return $v;
+            return !in_array(strtolower(trim((string)$v)),['0','false','off','no'],true);
+        }
+
+        /**
+         * Since 8.5.36 [task:4711077778817024]: the base cache keys for an entry that the current keys, which carry the
+         * daily subkeys appended by readERPDeveloperEncryptedSubKeys(), can not read: an entry written by a service with
+         * the subkeys switched off. CoreCache::get() calls it like previousCacheKeysFor(). null when the keys given are
+         * not the current base keys with a suffix (the base keys themselves, or keys of an application).
+         * @param string $key the key given to CoreCache::get()
+         * @param string $iv the iv given to CoreCache::get()
+         * @return array|null [base key, base iv]
+         */
+        public function baseCacheKeysFor(string $key, string $iv): ?array
+        {
+            if($this->cache_keys_missing || $this->cache_key_base==='' || $this->cache_iv_base==='') return null;
+            if(strncmp($key,$this->cache_key_base.'__',strlen($this->cache_key_base)+2)!==0) return null;
+            if(strncmp($iv,$this->cache_iv_base.'__',strlen($this->cache_iv_base)+2)!==0) return null;
+            return [$this->cache_key_base,$this->cache_iv_base];
+        }
+
+        /**
          * Since 8.5.27: the PREVIOUS cache keys, only to read, for a rotation without cuts. CoreCache::get() calls it when
          * an entry can not be read with the keys it was given; when those keys are the current cache keys of this class
          * (the base pair, or the base pair with the daily subkeys appended by readERPDeveloperEncryptedSubKeys()) it
@@ -3869,6 +3908,15 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
 
             //avoid to call the method more than once
             if($this->last_key_cache) return true;
+
+            // since 8.5.36 [task:4711077778817024]: with the subkeys switched off (cacheSubkeysEnabled()) no daily subkey
+            // is requested and the cache of the secrets is encrypted with the base cache keys alone. A service that still
+            // uses subkeys reads those entries through CoreCache::get() (baseCacheKeysFor()), so both can share a cache.
+            if(!$this->cacheSubkeysEnabled()) {
+                $this->last_key_cache = $this->cache_key ?: '-';
+                $this->sendNoteOnce('security-cache-subkeys-off','security-cache-subkeys-off: the daily subkeys are not requested (core.security.cache_subkeys=false): the cache of the secrets is encrypted with the base cache keys');
+                return true;
+            }
 
             //region CHECK $erp_platform_id value
             if(!$erp_platform_id || !is_string($erp_platform_id)) {
@@ -6006,6 +6054,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         var $errorSecurity = false; // It will change to true when you try to get a value using a wrong $cache_secret_key,$cache_secret_iv
         /** @var bool $previous_keys_noted since 8.5.27: the note security-cache-previous-key-read was already left */
         private $previous_keys_noted = false;
+        /** @var bool since 8.5.36: security-cache-base-key-read is noted once per instance */
+        private $base_keys_noted = false;
         /** @var Core  */
         var $core=null;
 
@@ -6306,8 +6356,9 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
 
         /**
          * Since 8.5.27: reads an encrypted entry with the previous cache keys mapped by
-         * CoreSecurity::previousCacheKeysFor(). Only for the current cache keys of CoreSecurity; false when there are no
-         * previous keys or they can not read it either. One note per instance when an entry is read this way.
+         * CoreSecurity::previousCacheKeysFor(). Since 8.5.36 also with the base cache keys without the daily subkey
+         * (CoreSecurity::baseCacheKeysFor()) and their previous pair. Only for the current cache keys of CoreSecurity; false
+         * when none of them can read it. One note per instance and kind when an entry is read this way.
          * @param string $encrypted_data
          * @param string $cache_secret_key
          * @param string $cache_secret_iv
@@ -6315,19 +6366,31 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
          */
         private function getWithPreviousCacheKeys($encrypted_data, string $cache_secret_key, string $cache_secret_iv)
         {
-            if(!is_object($this->core->security) || !method_exists($this->core->security,'previousCacheKeysFor')) return false;
-            $previous = $this->core->security->previousCacheKeysFor($cache_secret_key,$cache_secret_iv);
-            if(!$previous) return false;
-            $plain = $this->core->security->decrypt($encrypted_data,$previous[0],$previous[1]);
-            $value = ($plain)?@unserialize(@gzuncompress($plain)):false;
-            $plain = null;
-            if($value===false) return false;
-            $this->errorSecurity = false;
-            if(!$this->previous_keys_noted) {
-                $this->previous_keys_noted = true;
-                $this->core->logs->add('CoreCache: security-cache-previous-key-read: an entry was read with the previous cache keys. It is kept until it expires or is written again with the current keys');
+            $security = $this->core->security;
+            if(!is_object($security) || !method_exists($security,'previousCacheKeysFor')) return false;
+            // the previous keys (8.5.27), then the base keys without the daily subkey and their previous pair (8.5.36)
+            $base = method_exists($security,'baseCacheKeysFor') ? $security->baseCacheKeysFor($cache_secret_key,$cache_secret_iv) : null;
+            $candidates = ['previous'=>$security->previousCacheKeysFor($cache_secret_key,$cache_secret_iv),'base'=>$base,
+                           'base-previous'=>$base ? $security->previousCacheKeysFor($base[0],$base[1]) : null];
+            foreach ($candidates as $kind=>$keys) {
+                if(!$keys) continue;
+                $plain = $security->decrypt($encrypted_data,$keys[0],$keys[1]);
+                $value = ($plain)?@unserialize(@gzuncompress($plain)):false;
+                $plain = null;
+                if($value===false) continue;
+                $this->errorSecurity = false;
+                if($kind==='base') {
+                    if(!$this->base_keys_noted) {
+                        $this->base_keys_noted = true;
+                        $this->core->logs->add('CoreCache: security-cache-base-key-read: an entry written without the daily subkey was read with the base cache keys');
+                    }
+                } elseif(!$this->previous_keys_noted) {
+                    $this->previous_keys_noted = true;
+                    $this->core->logs->add('CoreCache: security-cache-previous-key-read: an entry was read with the previous cache keys. It is kept until it expires or is written again with the current keys');
+                }
+                return $value;
             }
-            return $value;
+            return false;
         }
 
         /**

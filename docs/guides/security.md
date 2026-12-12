@@ -946,6 +946,19 @@ A service can now have a **previous pair of cache keys, only to read**:
 
 Without step 1 the switch still works, only in one direction: the services already switched read the old entries, while those not switched yet can not read the new entries until they are deployed.
 
+#### Daily subkeys (can be switched off since 8.5.36)
+
+Before reading its platform secrets, the framework asks `api.cloudframework.io` for a **daily subkey** (`readERPDeveloperEncryptedSubKeys()`) and appends it to the cache keys for the rest of the request. The subkey is kept in the same cache, encrypted with the base cache keys, so it adds no protection to whoever can read the cache: with the base keys the subkey is read, and with both the entry. It does add a request to an external service every day, and a failure of that request leaves the application without its secrets.
+
+| Config-var | Environment variable | Default |
+|------------|----------------------|---------|
+| `core.security.cache_subkeys` | `CF_CACHE_SUBKEYS` | on (`true`) |
+
+- **Off** (`false`, `0`, `"off"`, `"no"`; the config-var wins over the environment variable): no subkey is requested and the cache of the secrets is encrypted with the **base cache keys** alone. Note `security-cache-subkeys-off` once per request, never with a value.
+- **Mixed services on the same cache.** A service with the subkeys on reads an entry written without them through `$this->core->cache->get()`, which tries the base cache keys (and their previous pair) when the current ones carry a subkey; the entry is returned and never deleted (note `security-cache-base-key-read`). A service with the subkeys off takes an entry written with them as missing and writes it again without them. So the services converge, in any order.
+- **Requirement:** cache keys of your own (Secret Manager or configuration), never shared with other applications. They are what protects the cache.
+- **Keys that an application passes on its own** to `get()` / `set()` never fall back to the base keys.
+
 **Since 8.5.25 the data keys are mandatory and the framework has no built-in encryption keys. This is a breaking change.** Up to 8.5.24, `encrypt()` and `decrypt()` called without explicit keys and without data keys used two keys written in the source code of the framework, which is public, with the warning `security-default-encrypt-key-used`. Those keys are gone:
 
 - **`encrypt()` and `encryptV2()` without data keys return `false`** and log the error `security-encrypt-key-missing` once per request, with or without `core.security.encrypt_require_key`. `decrypt()` of a v2 value (`v2:` prefix) without data keys does the same.

@@ -970,6 +970,18 @@ if(!CoreSecurity::ipInList($this-&gt;core-&gt;system-&gt;ip, $this-&gt;core-&gt;
 <li><strong>Retire.</strong> When every service runs with the new keys, wait for the longest expiration of the cache entries of your application (with no expiration, until the entries have been written again), then remove the previous keys from every service. Then disable (and later destroy) the old Secret Manager version.</li>
 </ol>
 <p>Without step 1 the switch still works, only in one direction: the services already switched read the old entries, while those not switched yet can not read the new entries until they are deployed.</p>
+<h4 id="daily-subkeys-can-be-switched-off-since-8536">Daily subkeys (can be switched off since 8.5.36)</h4>
+<p>Before reading its platform secrets, the framework asks <code>api.cloudframework.io</code> for a <strong>daily subkey</strong> (<code>readERPDeveloperEncryptedSubKeys()</code>) and appends it to the cache keys for the rest of the request. The subkey is kept in the same cache, encrypted with the base cache keys, so it adds no protection to whoever can read the cache: with the base keys the subkey is read, and with both the entry. It does add a request to an external service every day, and a failure of that request leaves the application without its secrets.</p>
+<table>
+<thead><tr><th>Config-var</th><th>Environment variable</th><th>Default</th></tr></thead>
+<tbody><tr><td><code>core.security.cache_subkeys</code></td><td><code>CF_CACHE_SUBKEYS</code></td><td>on (<code>true</code>)</td></tr></tbody>
+</table>
+<ul>
+<li><strong>Off</strong> (<code>false</code>, <code>0</code>, <code>"off"</code>, <code>"no"</code>; the config-var wins over the environment variable): no subkey is requested and the cache of the secrets is encrypted with the <strong>base cache keys</strong> alone. Note <code>security-cache-subkeys-off</code> once per request, never with a value.</li>
+<li><strong>Mixed services on the same cache.</strong> A service with the subkeys on reads an entry written without them through <code>$this-&gt;core-&gt;cache-&gt;get()</code>, which tries the base cache keys (and their previous pair) when the current ones carry a subkey; the entry is returned and never deleted (note <code>security-cache-base-key-read</code>). A service with the subkeys off takes an entry written with them as missing and writes it again without them. So the services converge, in any order.</li>
+<li><strong>Requirement:</strong> cache keys of your own (Secret Manager or configuration), never shared with other applications. They are what protects the cache.</li>
+<li><strong>Keys that an application passes on its own</strong> to <code>get()</code> / <code>set()</code> never fall back to the base keys.</li>
+</ul>
 
 <p><strong>Since 8.5.25 the data keys are mandatory and the framework has no built-in encryption keys. This is a breaking change.</strong> Up to 8.5.24, <code>encrypt()</code> and <code>decrypt()</code> called without explicit keys and without data keys used two keys written in the source code of the framework, which is public, with the warning <code>security-default-encrypt-key-used</code>. Those keys are gone:</p>
 <ul>
