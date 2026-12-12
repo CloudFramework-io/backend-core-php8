@@ -959,6 +959,24 @@ Before reading its platform secrets, the framework asks `api.cloudframework.io` 
 - **Requirement:** cache keys of your own (Secret Manager or configuration), never shared with other applications. They are what protects the cache.
 - **Keys that an application passes on its own** to `get()` / `set()` never fall back to the base keys.
 
+#### Sensitive cache entries: sessions and tokens (since 8.5.37)
+
+`CoreCache::set()` writes **in plain text** (only `gzcompress(serialize())`) unless the caller passes keys, so whoever downloads the cache (a Redis export, a backup, access to its network) reads it. The token caches of `CoreUser` were written that way: they carry the **whole tokens** (as the keys of their `tokens` map) and the user data returned by the token check. Since 8.5.37 they go through two methods made for this kind of entry:
+
+- **`$this->core->cache->setSensitive($key, $object, $hash = null)`** writes the entry encrypted with the **base cache keys** (`$this->core->security->sensitiveCacheKeys()`, without the daily subkey) when the switch is on. Without cache keys it writes **nothing** and returns `false` (note `security-cache-sensitive-not-written`, once). With the switch off it writes as `set()`.
+- **`$this->core->cache->getSensitive($key, $expireTime = -1, $hash = '')`** reads **both formats, whatever the switch**: the plain entry and the encrypted one (also with the previous cache keys).
+
+| Config-var | Environment variable | Default |
+|------------|----------------------|---------|
+| `core.cache.encrypt_sensitive` | `CF_CACHE_ENCRYPT_SENSITIVE` | off (`false`) |
+
+On: `true`, `1`, `"on"`, `"yes"`; the config-var wins over the environment variable.
+
+**Order on a shared cache.** A framework before 8.5.37 reads an encrypted entry as missing (`get()` answers `false`, the entry is not deleted), validates the token again and **writes the entry back in plain text**. So: 1) deploy 8.5.37 in **every** service that shares the cache, with the switch off; 2) switch it on, service by service; 3) only then empty the entries written in plain text (they are not rewritten encrypted until their next write).
+
+Use `setSensitive()` / `getSensitive()` for any entry of your application that holds tokens, sessions, credentials or personal data.
+
+
 **Since 8.5.25 the data keys are mandatory and the framework has no built-in encryption keys. This is a breaking change.** Up to 8.5.24, `encrypt()` and `decrypt()` called without explicit keys and without data keys used two keys written in the source code of the framework, which is public, with the warning `security-default-encrypt-key-used`. Those keys are gone:
 
 - **`encrypt()` and `encryptV2()` without data keys return `false`** and log the error `security-encrypt-key-missing` once per request, with or without `core.security.encrypt_require_key`. `decrypt()` of a v2 value (`v2:` prefix) without data keys does the same.

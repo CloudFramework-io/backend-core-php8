@@ -983,6 +983,20 @@ if(!CoreSecurity::ipInList($this-&gt;core-&gt;system-&gt;ip, $this-&gt;core-&gt;
 <li><strong>Keys that an application passes on its own</strong> to <code>get()</code> / <code>set()</code> never fall back to the base keys.</li>
 </ul>
 
+<h4 id="sensitive-cache-entries-sessions-and-tokens-since-8537">Sensitive cache entries: sessions and tokens (since 8.5.37)</h4>
+<p><code>CoreCache::set()</code> writes <strong>in plain text</strong> (only <code>gzcompress(serialize())</code>) unless the caller passes keys, so whoever downloads the cache (a Redis export, a backup, access to its network) reads it. The token caches of <code>CoreUser</code> were written that way: they carry the <strong>whole tokens</strong> (as the keys of their <code>tokens</code> map) and the user data returned by the token check. Since 8.5.37 they go through two methods made for this kind of entry:</p>
+<ul>
+<li><strong><code>$this-&gt;core-&gt;cache-&gt;setSensitive($key, $object, $hash = null)</code></strong> writes the entry encrypted with the <strong>base cache keys</strong> (<code>$this-&gt;core-&gt;security-&gt;sensitiveCacheKeys()</code>, without the daily subkey) when the switch is on. Without cache keys it writes <strong>nothing</strong> and returns <code>false</code> (note <code>security-cache-sensitive-not-written</code>, once). With the switch off it writes as <code>set()</code>.</li>
+<li><strong><code>$this-&gt;core-&gt;cache-&gt;getSensitive($key, $expireTime = -1, $hash = '')</code></strong> reads <strong>both formats, whatever the switch</strong>: the plain entry and the encrypted one (also with the previous cache keys).</li>
+</ul>
+<table>
+<thead><tr><th>Config-var</th><th>Environment variable</th><th>Default</th></tr></thead>
+<tbody><tr><td><code>core.cache.encrypt_sensitive</code></td><td><code>CF_CACHE_ENCRYPT_SENSITIVE</code></td><td>off (<code>false</code>)</td></tr></tbody>
+</table>
+<p>On: <code>true</code>, <code>1</code>, <code>"on"</code>, <code>"yes"</code>; the config-var wins over the environment variable.</p>
+<p><strong>Order on a shared cache.</strong> A framework before 8.5.37 reads an encrypted entry as missing (<code>get()</code> answers <code>false</code>, the entry is not deleted), validates the token again and <strong>writes the entry back in plain text</strong>. So: 1) deploy 8.5.37 in <strong>every</strong> service that shares the cache, with the switch off; 2) switch it on, service by service; 3) only then empty the entries written in plain text (they are not rewritten encrypted until their next write).</p>
+<p>Use <code>setSensitive()</code> / <code>getSensitive()</code> for any entry of your application that holds tokens, sessions, credentials or personal data.</p>
+
 <p><strong>Since 8.5.25 the data keys are mandatory and the framework has no built-in encryption keys. This is a breaking change.</strong> Up to 8.5.24, <code>encrypt()</code> and <code>decrypt()</code> called without explicit keys and without data keys used two keys written in the source code of the framework, which is public, with the warning <code>security-default-encrypt-key-used</code>. Those keys are gone:</p>
 <ul>
 <li><strong><code>encrypt()</code> and <code>encryptV2()</code> without data keys return <code>false</code></strong> and log the error <code>security-encrypt-key-missing</code> once per request, with or without <code>core.security.encrypt_require_key</code>. <code>decrypt()</code> of a v2 value (<code>v2:</code> prefix) without data keys does the same.</li>

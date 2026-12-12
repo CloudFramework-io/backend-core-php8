@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.36';  // 2026-12-12
+        var $_version = '8.5.37';  // 2026-12-12
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -3342,6 +3342,37 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         }
 
         /**
+         * Since 8.5.37 [task:6066557109403648]: whether CoreCache::setSensitive() writes ENCRYPTED with the base cache keys
+         * (sensitiveCacheKeys()). Config-var core.cache.encrypt_sensitive or env var CF_CACHE_ENCRYPT_SENSITIVE: "1", "true",
+         * "on" or "yes" switch it on. Default false: getSensitive() always reads both formats, so every service that shares
+         * the cache gets 8.5.37 first and the writing is switched on afterwards, service by service.
+         * @return bool
+         */
+        public function cacheEncryptSensitiveEnabled(): bool
+        {
+            // CoreConfig turns a JSON false into '' (convertTags), so a defined key with '' is false
+            $all = $this->core->config->get();
+            if(is_array($all) && array_key_exists('core.cache.encrypt_sensitive',$all) && $all['core.cache.encrypt_sensitive']!==null)
+                $v = $all['core.cache.encrypt_sensitive'];
+            else $v = getenv('CF_CACHE_ENCRYPT_SENSITIVE');
+            if($v===false || $v===null || $v==='') return false;
+            if(is_bool($v)) return $v;
+            return in_array(strtolower(trim((string)$v)),['1','true','on','yes'],true);
+        }
+
+        /**
+         * Since 8.5.37 [task:6066557109403648]: the keys of the sensitive cache entries (sessions, tokens): the BASE cache
+         * keys, without the daily subkey, so that every service that shares the cache reads them whatever its subkey
+         * switch. null when the cache keys are missing.
+         * @return array|null [key, iv]
+         */
+        public function sensitiveCacheKeys(): ?array
+        {
+            if($this->cache_keys_missing || $this->cache_key_base==='' || $this->cache_iv_base==='') return null;
+            return [$this->cache_key_base,$this->cache_iv_base];
+        }
+
+        /**
          * Since 8.5.36 [task:4711077778817024]: the base cache keys for an entry that the current keys, which carry the
          * daily subkeys appended by readERPDeveloperEncryptedSubKeys(), can not read: an entry written by a service with
          * the subkeys switched off. CoreCache::get() calls it like previousCacheKeysFor(). null when the keys given are
@@ -6393,6 +6424,57 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             return false;
         }
 
+        /** @var bool since 8.5.37: security-cache-sensitive-not-written is noted once per instance */
+        private $sensitive_missing_noted = false;
+
+        /**
+         * Since 8.5.37 [task:6066557109403648]: writes an entry that must never be readable by whoever downloads the cache
+         * (sessions, tokens, user data). With CoreSecurity::cacheEncryptSensitiveEnabled() it is encrypted with
+         * CoreSecurity::sensitiveCacheKeys(); without the keys it is NOT written (fails closed, one note per instance:
+         * security-cache-sensitive-not-written) and false is returned. With the switch off it is written as set() does.
+         * @param string $key
+         * @param mixed $object
+         * @param string|null $hash the same as set()
+         * @return bool|null
+         */
+        function setSensitive($key, $object, $hash=null)
+        {
+            $security = $this->core->security ?? null;
+            if(!is_object($security) || !method_exists($security,'cacheEncryptSensitiveEnabled') || !$security->cacheEncryptSensitiveEnabled())
+                return $this->set($key,$object,$hash);
+            $keys = $security->sensitiveCacheKeys();
+            if(!$keys) {
+                if(!$this->sensitive_missing_noted) {
+                    $this->sensitive_missing_noted = true;
+                    $this->core->logs->add('CoreCache: security-cache-sensitive-not-written: core.cache.encrypt_sensitive is on but the cache keys are missing. Sensitive entries are not cached','CoreCache','warning');
+                }
+                return false;
+            }
+            return $this->set($key,$object,$hash,$keys[0],$keys[1]);
+        }
+
+        /**
+         * Since 8.5.37 [task:6066557109403648]: reads an entry written by setSensitive() in EITHER format, whatever the
+         * switch: in plain (written by a service with the switch off or by an older framework) or encrypted with
+         * CoreSecurity::sensitiveCacheKeys() (or their previous pair, see get()). An encrypted entry that those keys can not
+         * read is a miss (and get() deletes it, as with any wrong key).
+         * @param string $key
+         * @param int $expireTime the same as get()
+         * @param string $hash the same as get()
+         * @return mixed|null
+         */
+        function getSensitive($key, $expireTime = -1, $hash = '')
+        {
+            // without keys get() never deletes: an encrypted entry answers false (gzuncompress fails), a plain one its value
+            $value = $this->get($key,$expireTime,$hash);
+            if($value!==false) return $value;
+            $security = $this->core->security ?? null;
+            $keys = (is_object($security) && method_exists($security,'sensitiveCacheKeys')) ? $security->sensitiveCacheKeys() : null;
+            if(!$keys) return null;
+            $value = $this->get($key,$expireTime,$hash,$keys[0],$keys[1]);
+            return ($value===false)?null:$value;
+        }
+
         /**
          * Set an object on cache based on $key
          * @param $key
@@ -7848,7 +7930,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             $this->isAuth = $auth;
 
             if ($user && $namespace) {
-                $userData = $this->core->cache->get($namespace . '_' . $user);
+                $userData = $this->core->cache->getSensitive($namespace . '_' . $user);
                 if (!$userData) $userData = ['id' => $user, 'tokens' => [], 'data' => []];
                 if ($this->isAuth) {
                     $this->id = $userData['id'];
@@ -7864,14 +7946,14 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     if ($data !== null) $userData['data'] = $data;
 
 
-                    $this->core->cache->set($namespace . '_' . $user, $userData);
+                    $this->core->cache->setSensitive($namespace . '_' . $user,$userData);
                     $this->data = $userData['data'];
 
 
                 } else {
                     if ($token) {
                         if (isset($userData['tokens'][$token])) unset($userData['tokens'][$token]);
-                        $this->core->cache->set($namespace . '_' . $user, $userData);
+                        $this->core->cache->setSensitive($namespace . '_' . $user,$userData);
                     } else {
                         $this->core->cache->delete($namespace . '_' . $user);
                     }
@@ -7897,13 +7979,13 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             $user = $parts[1];
             $namespace = $parts[2];
 
-            $userData = $this->core->cache->get($namespace . '_' . $user);
+            $userData = $this->core->cache->getSensitive($namespace . '_' . $user);
             if (!$userData || !isset($userData['tokens'][$token]) || !isset($userData['tokens'][$token]['time'])) return ($this->addError('Token is not found'));
 
             $now = microtime(true);
             if (($now - $userData['tokens'][$token]['time']) > $this->cacheExpiresIn) {
                 unset($userData['tokens'][$token]);
-                $this->core->cache->set($namespace . '_' . $user, $userData);
+                $this->core->cache->setSensitive($namespace . '_' . $user,$userData);
 
                 return ($this->addError('Token is expired'));
 
@@ -7945,7 +8027,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             //region SET $token and $userData reading from cache
             $token = 'token__' . $user . '__' . $namespace . '__' . hash('md5', microtime(true));
 
-            $userData = $this->core->cache->get($namespace . '_' . $user);
+            $userData = $this->core->cache->getSensitive($namespace . '_' . $user);
             if (!$userData) $userData = ['id' => $user, 'tokens' => [], 'data' => []];
             //endregion
 
@@ -7971,7 +8053,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             //endregion
 
             //region SAVE cache of $userData and return the token
-            $this->core->cache->set($namespace . '_' . $user, $userData);
+            $this->core->cache->setSensitive($namespace . '_' . $user,$userData);
             return ($token);
             //endregion
 
@@ -7996,7 +8078,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 //endregion
 
                 //region SET $userData
-                $userData = $this->core->cache->get($namespace . '_' . $user_token);
+                $userData = $this->core->cache->getSensitive($namespace . '_' . $user_token);
                 //endregion
 
                 if ($delete_all_tokens) {
@@ -8007,7 +8089,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     if ($userData) {
                         if (isset($userData['tokens'][$token])) {
                             unset($userData['tokens'][$token]);
-                            $this->core->cache->set($namespace . '_' . $user_token, $userData);
+                            $this->core->cache->setSensitive($namespace . '_' . $user_token,$userData);
                         }
                     }
                 }
@@ -8059,8 +8141,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             }
             //endregion
 
-            //region READ $userData from $this->core->cache->get($namespace.'_'.$user_token)
-            $userData = $this->core->cache->get($namespace . '_' . $user_token);
+            //region READ $userData from $this->core->cache->getSensitive($namespace.'_'.$user_token)
+            $userData = $this->core->cache->getSensitive($namespace . '_' . $user_token);
             if (!$userData) $userData = ['id' => null, 'tokens' => [], 'data' => []];
             //endregion
 
@@ -8076,7 +8158,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             $userData['data'] = $cfUserInfo['data'];
             $userData['id'] = $cfUserInfo['data']['user_data']['KeyId'];
 
-            $this->core->cache->set($namespace . '_' . $user_token, $userData);
+            $this->core->cache->setSensitive($namespace . '_' . $user_token,$userData);
 
             //region SET $this->{isAuth, namespace, token, id, data}
             $this->isAuth = true;
@@ -8190,8 +8272,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             }
             //endregion
 
-            //region READ $userData from $this->core->cache->get($namespace.'_'.$user_token)
-            $userData = $this->core->cache->get($namespace . '_' . $user_token);
+            //region READ $userData from $this->core->cache->getSensitive($namespace.'_'.$user_token)
+            $userData = $this->core->cache->getSensitive($namespace . '_' . $user_token);
             if (!$userData) $userData = ['id' => null, 'tokens' => [], 'data' => []];
             //endregion
 
@@ -8207,7 +8289,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             $userData['data'] = $userLoginData['data'];
             $userData['id'] = $userLoginData['data']['User']['KeyName'];
 
-            $this->core->cache->set($namespace . '_' . $user_token, $userData);
+            $this->core->cache->setSensitive($namespace . '_' . $user_token,$userData);
 
             //region SET $this->{isAuth, namespace, token, id, data}
             $this->isAuth = true;
@@ -8268,7 +8350,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 //endregion
 
                 //region GET $userData from Cache
-                $userData = $this->core->cache->get($namespace . '_' . $user_token);
+                $userData = $this->core->cache->getSensitive($namespace . '_' . $user_token);
                 //endregion
 
                 if ($delete_all_tokens) {
@@ -8277,7 +8359,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     if ($userData) {
                         if (isset($userData['tokens'][$token])) {
                             unset($userData['tokens'][$token]);
-                            $this->core->cache->set($namespace . '_' . $user_token, $userData);
+                            $this->core->cache->setSensitive($namespace . '_' . $user_token,$userData);
                         }
                     }
                 }
@@ -8317,10 +8399,10 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     $this->core->cache->delete($key_cache);
                     continue;
                 }
-                $userData = $this->core->cache->get($key_cache);
+                $userData = $this->core->cache->getSensitive($key_cache);
                 if (is_array($userData) && (isset($userData['tokens'][$token]) || isset($userData['mcp_tokens'][$token]))) {
                     unset($userData['tokens'][$token], $userData['mcp_tokens'][$token]);
-                    $this->core->cache->set($key_cache, $userData);
+                    $this->core->cache->setSensitive($key_cache, $userData);
                 }
             }
             $this->core->cache->spacename = $current_spacename;
@@ -8350,7 +8432,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 //endregion
 
                 //region GET $userData from Cache
-                $userData = $this->core->cache->get($namespace . '_' . $user_token);
+                $userData = $this->core->cache->getSensitive($namespace . '_' . $user_token);
                 //endregion
 
                 if ($delete_all_tokens) {
@@ -8359,7 +8441,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     if ($userData) {
                         if (isset($userData['tokens'][$token])) {
                             unset($userData['tokens'][$token]);
-                            $this->core->cache->set($namespace . '_' . $user_token, $userData);
+                            $this->core->cache->setSensitive($namespace . '_' . $user_token,$userData);
                         }
                     }
                 }
@@ -8383,7 +8465,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 //endregion
 
                 //region SET $userData
-                $userData = $this->core->cache->get($namespace . '_' . $user_token);
+                $userData = $this->core->cache->getSensitive($namespace . '_' . $user_token);
                 //endregion
 
 
@@ -8461,7 +8543,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
 
             //region SET $userData trying to get the info from cache deleting expired tokens and checking $this->maxTokens
             $updateCache = false;
-            $userData = $this->core->cache->get($namespace.'_'.$user_token);
+            $userData = $this->core->cache->getSensitive($namespace.'_'.$user_token);
             if(!$userData) $userData = ['id'=>null,'tokens'=>[],'data'=>[]];
             else {
                 $now = microtime(true);
@@ -8480,7 +8562,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 }
 
                 //update Cache with the deleted tokens
-                if($updateCache) $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                if($updateCache) $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
 
                 // Verify $token is not a token with error
                 if(isset($userData['tokens'][$token]) && $userData['tokens'][$token]['error']) {
@@ -8523,7 +8605,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     $userData['id'] = $userData['data']['user_data']['KeyId'];
                 }
                 $this->core->request->reset();
-                $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
                 if($this->error) return;
             }
             //endregion
@@ -8567,7 +8649,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
 
             //region SET $userData trying to get the info from cache deleting expired tokens and checking $this->maxTokens
             $updateCache = false;
-            $userData = $this->core->cache->get($namespace.'_'.$user_token);
+            $userData = $this->core->cache->getSensitive($namespace.'_'.$user_token);
             if(!$userData || !is_array($userData) || !isset($userData['tokens']) || $refresh) $userData = ['id'=>null,'tokens'=>[],'data'=>[]];
             else {
                 $now = microtime(true);
@@ -8596,7 +8678,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 }
 
                 //update Cache with the deleted tokens
-                if($updateCache) $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                if($updateCache) $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
 
                 // Verify $token has not expired
                 if($token_expired) {
@@ -8643,7 +8725,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     $userData['tokens'][$token]['expires'] = ($expires > time())?$expires:null;
                 }
                 $this->core->request->reset();
-                $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
                 if($this->error) return false;
             }
             //endregion
@@ -8692,7 +8774,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
 
             //region SET $userData trying to get the info from cache deleting expired tokens and checking $this->maxTokens
             $updateCache = false;
-            $userData = $this->core->cache->get($namespace.'_'.$user_token);
+            $userData = $this->core->cache->getSensitive($namespace.'_'.$user_token);
             if(!is_array($userData['mcp_tokens']??null) || $refresh){
                 $userData = ['id'=>null,'mcp_tokens'=>[],'data'=>[]];
             }
@@ -8713,7 +8795,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 }
 
                 //update Cache with the deleted tokens
-                if($updateCache) $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                if($updateCache) $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
 
                 $this->cached = true;
             }
@@ -8761,7 +8843,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     $userData['id'] = $cfUserInfo['data']['User']['KeyName'];
                 }
                 $this->core->request->reset();
-                $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
                 if($this->error) return false;
             }
             //endregion
@@ -8809,7 +8891,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
 
             //region SET $userData trying to get the info from cache deleting expired tokens and checking $this->maxTokens
             $updateCache = false;
-            $userData = $this->core->cache->get($namespace.'_'.$user_token);
+            $userData = $this->core->cache->getSensitive($namespace.'_'.$user_token);
             if(!$userData) $userData = ['id'=>null,'tokens'=>[],'data'=>[]];
             else {
                 $now = microtime(true);
@@ -8828,7 +8910,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 }
 
                 //update Cache with the deleted tokens
-                if($updateCache) $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                if($updateCache) $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
 
                 // Verify $token is not a token with error
                 if(isset($userData['tokens'][$token]) && $userData['tokens'][$token]['error']) {
@@ -8870,7 +8952,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     $userData['id'] = $cfUserInfo['data']['User']['KeyName'];
                 }
                 $this->core->request->reset();
-                $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
                 if($this->error) return;
             }
             //endregion
@@ -8905,9 +8987,9 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 return($this->addError('WRONG_TOKEN_FORMAT','The structure of the token is not right'));
             //endregion
 
-            if($cache_data = $this->core->cache->get($namespace.'_'.$user_token)) {
+            if($cache_data = $this->core->cache->getSensitive($namespace.'_'.$user_token)) {
                 $cache_data['data']['User'] = $this->data['User'];
-                $this->core->cache->set($namespace.'_'.$user_token,$cache_data);
+                $this->core->cache->setSensitive($namespace.'_'.$user_token,$cache_data);
                 $this->core->security->updateDSToken($this->token, $this->core->user->data['User'] );
             }
             return true;
@@ -9295,9 +9377,9 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     return($this->addError('WRONG_TOKEN_FORMAT','The structure of the token is not right'));
                 //endregion
 
-                if($userData = $this->core->cache->get($namespace.'_'.$user_token)) {
+                if($userData = $this->core->cache->getSensitive($namespace.'_'.$user_token)) {
                     $userData['data'] = $this->data;
-                    $this->core->cache->set($namespace.'_'.$user_token,$userData);
+                    $this->core->cache->setSensitive($namespace.'_'.$user_token,$userData);
                 }
             }
             //endregion
