@@ -83,6 +83,13 @@ check('and does not delete it', raw($on,'c1')!=='');
 $nokeys = core(null,['core.cache.encrypt_all'=>true]);
 if($nokeys->security->sensitiveCacheKeys()===null) {
     check('switch on without cache keys: set() writes nothing and answers false', $nokeys->cache->set('e1',['x'=>1])===false && raw($nokeys,'e1')==='');
+    // a previous value (written by a service with keys) is removed, never left in place: e.g. a revoked token
+    $plainsvc = core(null); $plainsvc->cache->set('e2',['old'=>1]);
+    check('control: the previous value exists', raw($nokeys,'e2')!=='');
+    check('switch on without cache keys: set() removes the previous value', $nokeys->cache->set('e2',['new'=>1])===false && raw($nokeys,'e2')==='');
+    $plainsvc->cache->set('e3',['old'=>1]);
+    $nokeysS = core(null,['core.cache.encrypt_sensitive'=>true]);
+    check('setSensitive() without cache keys removes the previous value too', $nokeysS->cache->setSensitive('e3',['new'=>1])===false && raw($nokeysS,'e3')==='');
 } else check('(local cache keys generated: fail-closed path not reachable here)', true);
 
 section('f) no gzuncompress warning left for the shutdown handler');

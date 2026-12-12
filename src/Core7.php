@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.41';  // 2026-12-12
+        var $_version = '8.5.42';  // 2026-12-12
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -6612,6 +6612,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     $this->sensitive_missing_noted = true;
                     $this->core->logs->add('CoreCache: security-cache-sensitive-not-written: core.cache.encrypt_sensitive is on but the cache keys are missing. Sensitive entries are not cached','CoreCache','warning');
                 }
+                // since 8.5.42: remove the previous value (see set())
+                if($this->init() && strlen(trim((string)$key))) $this->delete($key);
                 return false;
             }
             return $this->set($key,$object,$hash,$keys[0],$keys[1]);
@@ -6663,6 +6665,9 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                         $this->sensitive_missing_noted = true;
                         $this->core->logs->add('CoreCache: security-cache-sensitive-not-written: core.cache.encrypt_all is on but the cache keys are missing. Nothing is cached','CoreCache','warning');
                     }
+                    // since 8.5.42: the previous value is removed, so that a write that can not happen (e.g. a token
+                    // revoked) is a cache miss and never leaves the old value in place
+                    if($this->init() && strlen(trim((string)$key))) $this->delete($key);
                     return false;
                 }
                 [$cache_secret_key,$cache_secret_iv] = $base;
