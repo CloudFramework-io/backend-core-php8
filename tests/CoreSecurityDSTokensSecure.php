@@ -82,6 +82,24 @@ check('getDSTokenInfo finds it', ($on->security->getDSTokenInfo($t_on)['KeyName'
 $other = core(['core.security.encrypt_key'=>base64_encode(random_bytes(32)),'core.security.encrypt_secret'=>base64_encode(random_bytes(32))]);
 check('other data keys: null and an error', $other->security->getDSToken($t_on,'acme',86400,'fp')===null && $other->errors->lines>0);
 check('a wrong fingerprint is still refused', $on->security->getDSToken($t_on,'acme',86400,'other-fp')===null);
+$hk = $on->security->dsTokenKey($t_on);
+check('pass-the-hash: the KeyName of the protected entity is refused as a token (switch on)', $on->security->getDSToken($hk,'acme',86400,'fp')===null);
+check('pass-the-hash: also with the switch off', $off->security->getDSToken($hk,'acme',86400,'fp')===null && $off->security->getDSTokenInfo($hk)===null);
+$store->rows[$t_on] = $store->rows[$hk]; $store->rows[$t_on]['KeyName'] = $t_on; $store->rows[$t_on]['token'] = $t_on;
+check('a protected entity stored under a plain KeyName is not read by that KeyName', $on->security->getDSTokenInfo($t_on)['KeyName']===$hk);
+unset($store->rows[$t_on]);
+check('isDSTokenKey', $on->security->isDSTokenKey($hk) && !$on->security->isDSTokenKey($t_on));
+// each defence alone: (1) a hash-shaped token is refused even when an old-format entity has that KeyName
+$hshape = 'acme__signin_in_userpassword_u__h'.hash('sha256','x');
+$store->rows[$hshape] = ['KeyName'=>$hshape,'token'=>$hshape,'status'=>1,'fingerprint'=>'fp','dateInsert'=>date('Y-m-d H:i:s'),'JSONZIP'=>base64_encode(gzcompress(json_encode($payload)))];
+check('defence 1: a hash-shaped token is refused before any lookup', $off->security->getDSTokenInfo($hshape)===null);
+unset($store->rows[$hshape]);
+// (2) an encrypted entity is never read through a plain KeyName, even if no protected entity exists for it
+$plainkey = 'acme__signin_in_userpassword_u__'.str_repeat('b',40);
+$store->rows[$plainkey] = ['KeyName'=>$plainkey,'token'=>$plainkey,'status'=>1,'fingerprint'=>'fp','dateInsert'=>date('Y-m-d H:i:s'),'JSONZIP'=>$store->rows[$hk]['JSONZIP']];
+check('defence 2: an encrypted entity under a plain KeyName is not read by it', $off->security->getDSTokenInfo($plainkey)===null);
+unset($store->rows[$plainkey]);
+check('the secret part of the token is random (40 hex) and not derived from the entity', preg_match('/__[0-9a-f]{40}$/',$t_on)===1 && ($c2 = core($base+['core.security.ds_tokens_secure'=>true])) && is_string($x1 = $c2->security->setDSToken($payload,'signin_in_userpassword_u','fp',86400)) && is_string($x2 = $c2->security->setDSToken($payload,'signin_in_userpassword_u','fp',86400)) && $x1!==$x2);
 
 section('d) update, deactivate and delete in both formats');
 $upd = $off->security->updateDSToken($t_on,$payload+['extra'=>1]);

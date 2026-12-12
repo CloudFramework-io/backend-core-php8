@@ -991,6 +991,8 @@ Use `setSensitive()` / `getSensitive()` for any entry of your application that h
 
 Code that reads `CloudFrameWorkAuthTokens` directly must not take the KeyName as the token: read the space and the prefix from it, or call the methods above.
 
+Since 8.5.39: **the KeyName of a protected entity is never accepted as a token** (a value with the shape of `dsTokenKey()` is refused before any read, and the old plain lookup only returns entities written in the old format), and **the secret part of every token comes from `random_bytes()`** (same 40 hex characters). Up to 8.5.38 it was the `sha1()` of fields stored in the entity and the date, so whoever read the entity could compute the token.
+
 
 
 **Since 8.5.25 the data keys are mandatory and the framework has no built-in encryption keys. This is a breaking change.** Up to 8.5.24, `encrypt()` and `decrypt()` called without explicit keys and without data keys used two keys written in the source code of the framework, which is public, with the warning `security-default-encrypt-key-used`. Those keys are gone:

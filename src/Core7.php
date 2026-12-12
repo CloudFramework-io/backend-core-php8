@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.38';  // 2026-12-12
+        var $_version = '8.5.39';  // 2026-12-12
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -4792,6 +4792,16 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         }
 
         /**
+         * Since 8.5.39: whether $token has the shape of the KeyName of a protected entity (dsTokenKey()). PURE.
+         * @param string $token
+         * @return bool
+         */
+        public function isDSTokenKey(string $token): bool
+        {
+            return preg_match('/(^|__)h[0-9a-f]{64}$/',$token)===1;
+        }
+
+        /**
          * Since 8.5.38: the entity of $token in either format (protected first, then the plain KeyName) with ONE read.
          * @param string $token
          * @return array|null
@@ -4799,13 +4809,16 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         private function fetchDSTokenRow($token): ?array
         {
             if(!is_string($token) || $token==='' || strpos($token,',')!==false) return null;
+            // since 8.5.39: the KeyName of a protected entity is never accepted as a token (pass-the-hash)
+            if($this->isDSTokenKey($token)) return null;
             $key = $this->dsTokenKey($token);
             $rows = $this->dsToken->fetchByKeys([$key,$token]);
             if($this->dsToken->error || !is_array($rows)) return null;
             $plain = null;
             foreach ($rows as $row) {
                 if(($row['KeyName']??null)===$key) return $row;
-                if(($row['KeyName']??null)===$token) $plain = $row;
+                // the plain KeyName is accepted only for an entity written in the old format
+                if(($row['KeyName']??null)===$token && strncmp((string)($row['JSONZIP']??''),self::DS_TOKEN_DATA_PREFIX,strlen(self::DS_TOKEN_DATA_PREFIX))!==0) $plain = $row;
             }
             return $plain;
         }
@@ -5007,7 +5020,9 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 $record['status'] = 1;
                 $record['User'] = $data['KeyName']??null;
                 $record['ip'] = $this->core->system->ip;
-                $token = $this->core->config->get('DataStoreSpaceName') . '__' . $prefix . '__' . sha1(json_encode($record) . date('Ymdhis'));
+                // since 8.5.39 the secret part comes from a CSPRNG: before it was sha1() of fields stored in the entity
+                // and the date, so whoever read the entity could compute the token. Same format: 40 hex chars
+                $token = $this->core->config->get('DataStoreSpaceName') . '__' . $prefix . '__' . bin2hex(random_bytes(20));
                 // since 8.5.38: with core.security.ds_tokens_secure the entity is stored under a hash of the token, so
                 // whoever reads the entities gets no token
                 $record['token'] = $secure ? $this->dsTokenKey($token) : $token;
