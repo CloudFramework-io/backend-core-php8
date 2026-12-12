@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.39';  // 2026-12-12
+        var $_version = '8.5.40';  // 2026-12-12
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -4954,8 +4954,10 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             $row = $this->fetchDSTokenRow($token);
 
             if($row) {
-                // an entity already protected stays protected, whatever the switch
-                $secure = $this->dsTokensSecureEnabled() || strncmp((string)($row['JSONZIP']??''),self::DS_TOKEN_DATA_PREFIX,strlen(self::DS_TOKEN_DATA_PREFIX))===0;
+                // since 8.5.40 the format follows the KeyName of the entity, never the switch: a protected entity stays
+                // protected and an old one stays old (encrypting it under its plain KeyName would leave an entity that
+                // fetchDSTokenRow() refuses: the session lost and the token impossible to revoke)
+                $secure = (($row['KeyName']??null)===$this->dsTokenKey($token));
                 $packed = $this->packDSTokenData($data,$secure);
                 if($packed===false) { $this->core->errors->add(['updateDSToken' => 'security-ds-token-not-encrypted: the data keys are missing']); return []; }
                 $row['JSONZIP'] = $packed;

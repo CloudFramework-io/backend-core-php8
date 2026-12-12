@@ -104,6 +104,13 @@ check('the secret part of the token is random (40 hex) and not derived from the 
 section('d) update, deactivate and delete in both formats');
 $upd = $off->security->updateDSToken($t_on,$payload+['extra'=>1]);
 check('updateDSToken of a protected token (switch off) keeps it encrypted', ($upd['extra']??null)===1 && strncmp($raw($on->security->dsTokenKey($t_on))['JSONZIP'],'e1:',3)===0);
+$t_old = core($base)->security->setDSToken($payload,'signin_in_userpassword_u','fp',86400);
+check('an old-format token to update', is_string($t_old) && isset($store->rows[$t_old]));
+$on2 = core($base+['core.security.ds_tokens_secure'=>true]);
+$on2->security->updateDSToken($t_old,$payload+['upd'=>2]);
+check('updateDSToken of an old token with the switch on keeps it in the old format (KeyName and JSONZIP)', isset($store->rows[$t_old]) && strncmp($store->rows[$t_old]['JSONZIP'],'e1:',3)!==0 && !isset($store->rows[$on2->security->dsTokenKey($t_old)]));
+check('... and it is still read and can be deactivated', ($on2->security->getDSToken($t_old,'acme',86400,'fp')['upd']??null)===2 && $on2->security->deactivateDSToken($t_old)===true && $store->rows[$t_old]['status']===0);
+unset($store->rows[$t_old]);
 check('deactivateDSToken of a protected token', $on->security->deactivateDSToken($t_on)===true && $raw($on->security->dsTokenKey($t_on))['status']===0);
 $fresh = core($base+['core.security.ds_tokens_secure'=>true]);
 check('a deactivated token is refused', $fresh->security->getDSToken($t_on,'acme',86400,'fp')===null);
