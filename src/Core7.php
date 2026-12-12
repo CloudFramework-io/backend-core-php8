@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.40';  // 2026-12-12
+        var $_version = '8.5.41';  // 2026-12-12
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -6470,6 +6470,25 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     if(isset($info['_data_']) && $info['_data_'])
                         $ret = @unserialize(@gzuncompress($info['_data_']));
 
+                    // since 8.5.41 [task:6066557109403648]: called WITHOUT keys, an entry that is not plain is tried with
+                    // the base cache keys (and their previous pair): written by set() with core.cache.encrypt_all or by
+                    // setSensitive(). It never deletes the entry. Whatever the switch: the readers go first.
+                    if(!$cache_secret_key && !$cache_secret_iv && $ret===false && isset($info['_data_']) && is_string($info['_data_']) && $info['_data_']!=='') {
+                        if(function_exists('error_clear_last')) error_clear_last();
+                        $base = (is_object($this->core->security) && method_exists($this->core->security,'sensitiveCacheKeys')) ? $this->core->security->sensitiveCacheKeys() : null;
+                        if($base) {
+                            $plain = $this->core->security->decrypt($info['_data_'],$base[0],$base[1]);
+                            $value = ($plain && is_string($plain)) ? @unserialize(@gzuncompress($plain)) : false;
+                            $plain = null;
+                            if($value===false) $value = $this->getWithPreviousCacheKeys($info['_data_'],$base[0],$base[1]);
+                            if(function_exists('error_clear_last')) error_clear_last();
+                            if($value!==false) {
+                                $this->core->__p->add("CoreCache.get [{$this->type}{$encrypted}]", '', 'endnote');
+                                return $value;
+                            }
+                        }
+                    }
+
                     // since 8.5.27: an entry that the current cache keys can not read is tried with the previous cache keys
                     // (rotation without cuts, see CoreSecurity::previousCacheKeysFor()). It is returned and never deleted
                     // nor rewritten: its age (expiration) stays the one it had.
@@ -6554,6 +6573,25 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
         private $sensitive_missing_noted = false;
 
         /**
+         * Since 8.5.41 [task:6066557109403648]: whether set() encrypts with the base cache keys every entry written
+         * without keys. Config-var core.cache.encrypt_all or env var CF_CACHE_ENCRYPT_ALL: "1", "true", "on" or "yes".
+         * Default false. get() reads those entries without keys whatever the switch.
+         * @return bool
+         */
+        public function encryptAllEnabled(): bool
+        {
+            if(!is_object($this->core->security ?? null) || !method_exists($this->core->security,'sensitiveCacheKeys')) return false;
+            if(!is_object($this->core->config ?? null)) return false;
+            $all = $this->core->config->get();
+            if(is_array($all) && array_key_exists('core.cache.encrypt_all',$all) && $all['core.cache.encrypt_all']!==null)
+                $v = $all['core.cache.encrypt_all'];
+            else $v = getenv('CF_CACHE_ENCRYPT_ALL');
+            if($v===false || $v===null || $v==='') return false;
+            if(is_bool($v)) return $v;
+            return in_array(strtolower(trim((string)$v)),['1','true','on','yes'],true);
+        }
+
+        /**
          * Since 8.5.37 [task:6066557109403648]: writes an entry that must never be readable by whoever downloads the cache
          * (sessions, tokens, user data). With CoreSecurity::cacheEncryptSensitiveEnabled() it is encrypted with
          * CoreSecurity::sensitiveCacheKeys(); without the keys it is NOT written (fails closed, one note per instance:
@@ -6615,6 +6653,20 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
          */
         function set($key, $object, $hash=null, $cache_secret_key='',$cache_secret_iv='')
         {
+            // since 8.5.41 [task:6066557109403648]: with core.cache.encrypt_all every entry written WITHOUT keys is
+            // encrypted with the base cache keys (get() reads it without keys). Without the cache keys nothing is written
+            // (fails closed: a cache miss is always a valid answer). Keys given by the caller are used as before.
+            if(!$cache_secret_key && !$cache_secret_iv && $this->encryptAllEnabled()) {
+                $base = $this->core->security->sensitiveCacheKeys();
+                if(!$base) {
+                    if(!$this->sensitive_missing_noted) {
+                        $this->sensitive_missing_noted = true;
+                        $this->core->logs->add('CoreCache: security-cache-sensitive-not-written: core.cache.encrypt_all is on but the cache keys are missing. Nothing is cached','CoreCache','warning');
+                    }
+                    return false;
+                }
+                [$cache_secret_key,$cache_secret_iv] = $base;
+            }
             $encrypt = ($cache_secret_key && $cache_secret_iv)?'/encrypt':'/no-encrypt';
             if(!$this->init() || !strlen(trim($key))) return null;
             $this->core->__p->add("CoreCache.set [{$this->type}{$encrypt}]", $key, 'note');

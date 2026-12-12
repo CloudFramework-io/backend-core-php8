@@ -976,6 +976,14 @@ On: `true`, `1`, `"on"`, `"yes"`; the config-var wins over the environment varia
 
 Use `setSensitive()` / `getSensitive()` for any entry of your application that holds tokens, sessions, credentials or personal data.
 
+#### Encrypt the whole cache (since 8.5.41)
+
+| Config-var | Environment variable | Default |
+|------------|----------------------|---------|
+| `core.cache.encrypt_all` | `CF_CACHE_ENCRYPT_ALL` | off (`false`) |
+
+With the switch on, **every** `CoreCache::set()` called **without keys** encrypts the entry with the base cache keys (the same as `setSensitive()`), and without cache keys writes nothing (`false`, note `security-cache-sensitive-not-written`). Keys passed by the caller are used as before. **`get()` without keys reads those entries whatever the switch** (also with the previous cache keys), never deletes them, and reads the plain ones as before; since 8.5.41 it also reads the entries of `setSensitive()`. Same order as above: 8.5.41 in every service that shares the cache, then the switch, service by service. It covers the entries an application writes without thinking of encryption (tokens of third parties, user data, cached models).
+
 #### Protected session tokens in Datastore (since 8.5.38)
 
 `setDSToken()` stores each session token in the kind `CloudFrameWorkAuthTokens` (namespace `DataStoreSpaceName`). Up to 8.5.37 the **KeyName was the token itself** and `JSONZIP` only `base64(gzcompress(json))`: whoever reads or exports the entities gets valid tokens and the user data stored with them. With the switch on:

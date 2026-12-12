@@ -997,6 +997,13 @@ if(!CoreSecurity::ipInList($this-&gt;core-&gt;system-&gt;ip, $this-&gt;core-&gt;
 <p><strong>Order on a shared cache.</strong> A framework before 8.5.37 reads an encrypted entry as missing (<code>get()</code> answers <code>false</code>, the entry is not deleted), validates the token again and <strong>writes the entry back in plain text</strong>. So: 1) deploy 8.5.37 in <strong>every</strong> service that shares the cache, with the switch off; 2) switch it on, service by service; 3) only then empty the entries written in plain text (they are not rewritten encrypted until their next write).</p>
 <p>Use <code>setSensitive()</code> / <code>getSensitive()</code> for any entry of your application that holds tokens, sessions, credentials or personal data.</p>
 
+<h4 id="encrypt-the-whole-cache-since-8541">Encrypt the whole cache (since 8.5.41)</h4>
+<table>
+<thead><tr><th>Config-var</th><th>Environment variable</th><th>Default</th></tr></thead>
+<tbody><tr><td><code>core.cache.encrypt_all</code></td><td><code>CF_CACHE_ENCRYPT_ALL</code></td><td>off (<code>false</code>)</td></tr></tbody>
+</table>
+<p>With the switch on, <strong>every</strong> <code>CoreCache::set()</code> called <strong>without keys</strong> encrypts the entry with the base cache keys (the same as <code>setSensitive()</code>), and without cache keys writes nothing (<code>false</code>, note <code>security-cache-sensitive-not-written</code>). Keys passed by the caller are used as before. <strong><code>get()</code> without keys reads those entries whatever the switch</strong> (also with the previous cache keys), never deletes them, and reads the plain ones as before; since 8.5.41 it also reads the entries of <code>setSensitive()</code>. Same order as above: 8.5.41 in every service that shares the cache, then the switch, service by service. It covers the entries an application writes without thinking of encryption (tokens of third parties, user data, cached models).</p>
+
 <h4 id="protected-session-tokens-in-datastore-since-8538">Protected session tokens in Datastore (since 8.5.38)</h4>
 <p><code>setDSToken()</code> stores each session token in the kind <code>CloudFrameWorkAuthTokens</code> (namespace <code>DataStoreSpaceName</code>). Up to 8.5.37 the <strong>KeyName was the token itself</strong> and <code>JSONZIP</code> only <code>base64(gzcompress(json))</code>: whoever reads or exports the entities gets valid tokens and the user data stored with them. With the switch on:</p>
 <ul>

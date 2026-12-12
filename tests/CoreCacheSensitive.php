@@ -121,7 +121,7 @@ check('setSensitive() answers true', $on->cache->setSensitive('c-entry',['v'=>$S
 $raw = raw_bytes($on,'c-entry');
 check('the stored bytes exist and carry neither the value nor the token', $raw!=='' && strpos($raw,$SENT)===false && readable($raw)==='');
 check('control: a plain entry IS readable from its bytes', strpos(readable(raw_bytes($off,'b-entry')),$SENT)!==false);
-check('a plain get() (older framework) answers false', $on->cache->get('c-entry')===false);
+check('since 8.5.41 get() without keys reads it too (8.5.37-8.5.40 answered false, as an older framework)', ($on->cache->get('c-entry')['v']??null)===$SENT);
 check('... and does not delete it', raw_bytes($on,'c-entry')===$raw);
 check('getSensitive() reads it', $on->cache->getSensitive('c-entry')===['v'=>$SENT,'tokens'=>['token__u__ns__'.$SENT=>1]]);
 check('reader first: a service with the switch off reads it', $off->cache->getSensitive('c-entry')['v']===$SENT);
