@@ -976,6 +976,22 @@ On: `true`, `1`, `"on"`, `"yes"`; the config-var wins over the environment varia
 
 Use `setSensitive()` / `getSensitive()` for any entry of your application that holds tokens, sessions, credentials or personal data.
 
+#### Protected session tokens in Datastore (since 8.5.38)
+
+`setDSToken()` stores each session token in the kind `CloudFrameWorkAuthTokens` (namespace `DataStoreSpaceName`). Up to 8.5.37 the **KeyName was the token itself** and `JSONZIP` only `base64(gzcompress(json))`: whoever reads or exports the entities gets valid tokens and the user data stored with them. With the switch on:
+
+- the entity is stored under **`dsTokenKey($token)`**: `{space}__{prefix}__h{sha256(token)}`. The space and the prefix can still be read from it; the token can not;
+- `JSONZIP` is **`e1:` + the old text encrypted with the data keys** (`core.security.encrypt_key` / `encrypt_secret`, local AES, never Cloud KMS: it is read on every authenticated request). Without data keys **no token is created** (`setDSToken()` returns `null`, error `security-ds-token-not-encrypted`).
+
+| Config-var | Environment variable | Default |
+|------------|----------------------|---------|
+| `core.security.ds_tokens_secure` | `CF_DS_TOKENS_SECURE` | off (`false`) |
+
+`getDSToken()`, `getDSTokenInfo()`, `updateDSToken()`, `deactivateDSToken()` and `deleteDSToken()` read **both formats whatever the switch**, with one read (`fetchByKeys([dsTokenKey($token), $token])`), and an entity already protected stays protected when it is updated. The token returned to the client keeps its format. **Order:** deploy 8.5.38 in every service that reads the same tokens, then switch it on. The tokens written before keep their format until they expire.
+
+Code that reads `CloudFrameWorkAuthTokens` directly must not take the KeyName as the token: read the space and the prefix from it, or call the methods above.
+
+
 
 **Since 8.5.25 the data keys are mandatory and the framework has no built-in encryption keys. This is a breaking change.** Up to 8.5.24, `encrypt()` and `decrypt()` called without explicit keys and without data keys used two keys written in the source code of the framework, which is public, with the warning `security-default-encrypt-key-used`. Those keys are gone:
 

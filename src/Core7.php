@@ -172,7 +172,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.37';  // 2026-12-12
+        var $_version = '8.5.38';  // 2026-12-12
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -4754,6 +4754,99 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
 
 
 
+        /** since 8.5.38: prefix of a JSONZIP encrypted with the data keys (see packDSTokenData) */
+        const DS_TOKEN_DATA_PREFIX = 'e1:';
+
+        /**
+         * Since 8.5.38 [task:6551569780965376]: whether setDSToken() writes the token entity protected: KeyName = a hash
+         * of the token (dsTokenKey()) and JSONZIP encrypted with the data keys. Config-var core.security.ds_tokens_secure
+         * or env var CF_DS_TOKENS_SECURE: "1", "true", "on" or "yes" switch it on. Default false. Reading accepts both
+         * formats whatever the switch, so every service that reads the same tokens gets 8.5.38 first.
+         * @return bool
+         */
+        public function dsTokensSecureEnabled(): bool
+        {
+            $all = $this->core->config->get();
+            if(is_array($all) && array_key_exists('core.security.ds_tokens_secure',$all) && $all['core.security.ds_tokens_secure']!==null)
+                $v = $all['core.security.ds_tokens_secure'];
+            else $v = getenv('CF_DS_TOKENS_SECURE');
+            if($v===false || $v===null || $v==='') return false;
+            if(is_bool($v)) return $v;
+            return in_array(strtolower(trim((string)$v)),['1','true','on','yes'],true);
+        }
+
+        /**
+         * Since 8.5.38: the KeyName under which a protected token entity is stored: the {space}__{prefix}__ of the token
+         * (so the space and the prefix can still be read from it, see CloudDirectory::revokeUserAccess) followed by 'h' and
+         * the sha256 of the whole token. PURE.
+         * @param string $token
+         * @return string
+         */
+        public function dsTokenKey(string $token): string
+        {
+            $parts = explode('__',$token);
+            $hash = 'h'.hash('sha256',$token);
+            if(count($parts)<3) return $hash;
+            array_pop($parts);
+            return implode('__',$parts).'__'.$hash;
+        }
+
+        /**
+         * Since 8.5.38: the entity of $token in either format (protected first, then the plain KeyName) with ONE read.
+         * @param string $token
+         * @return array|null
+         */
+        private function fetchDSTokenRow($token): ?array
+        {
+            if(!is_string($token) || $token==='' || strpos($token,',')!==false) return null;
+            $key = $this->dsTokenKey($token);
+            $rows = $this->dsToken->fetchByKeys([$key,$token]);
+            if($this->dsToken->error || !is_array($rows)) return null;
+            $plain = null;
+            foreach ($rows as $row) {
+                if(($row['KeyName']??null)===$key) return $row;
+                if(($row['KeyName']??null)===$token) $plain = $row;
+            }
+            return $plain;
+        }
+
+        /**
+         * Since 8.5.38: JSONZIP of a token: base64(gzcompress(json)) as before, and with $secure that text encrypted with
+         * the data keys (local AES, never Cloud KMS: it is read on every authenticated request) behind DS_TOKEN_DATA_PREFIX.
+         * @return string|false false when $secure and the data keys are missing
+         */
+        private function packDSTokenData($data, bool $secure)
+        {
+            $zip = $this->compress(json_encode($data));
+            if(!$secure) return $zip;
+            $k = ''; $iv = '';
+            if(!$this->resolveEncryptKeys($k,$iv)) return false;
+            $enc = $this->encrypt($zip,$k,$iv);
+            $k = $iv = null;
+            return ($enc && is_string($enc)) ? self::DS_TOKEN_DATA_PREFIX.$enc : false;
+        }
+
+        /**
+         * Since 8.5.38: the data of a JSONZIP in either format. null when it can not be read.
+         * @param string $jsonzip
+         * @return mixed|null
+         */
+        private function unpackDSTokenData($jsonzip)
+        {
+            if(!is_string($jsonzip) || $jsonzip==='') return null;
+            if(strncmp($jsonzip,self::DS_TOKEN_DATA_PREFIX,strlen(self::DS_TOKEN_DATA_PREFIX))===0) {
+                $k = ''; $iv = '';
+                if(!$this->resolveEncryptKeys($k,$iv)) return null;
+                $zip = $this->decrypt(substr($jsonzip,strlen(self::DS_TOKEN_DATA_PREFIX)),$k,$iv);
+                $k = $iv = null;
+                if(!$zip || !is_string($zip)) return null;
+                $jsonzip = $zip;
+            }
+            $json = @gzuncompress((string)base64_decode($jsonzip,true));
+            if(!is_string($json)) { if(function_exists('error_clear_last')) error_clear_last(); return null; }
+            return json_decode($json,true);
+        }
+
         /**
          * Just Read a Token from Database
          * @param $token Id generated with setDSToken
@@ -4765,11 +4858,11 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             // Check if object has been created
             if (null === $this->dsToken) if(!$this->createDSToken()) return;
 
-            $retToken = $this->dsToken->fetchByKeys($token);
+            $retToken = $this->fetchDSTokenRow($token);
             if ($this->dsToken->error) {
                 $this->core->errors->add(['getDSTokenInfo' => $this->dsToken->errorMsg]);
             }
-            return $retToken[0]??null;
+            return $retToken;
         }
 
 
@@ -4795,7 +4888,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             // Check if object has been created
             if (null === $this->dsToken) if(!$this->createDSToken()) return;
 
-            $retToken = $this->dsToken->fetchByKeys($token);
+            $row = $this->fetchDSTokenRow($token);
+            $retToken = $row ? [$row] : [];
             // Allow to rewrite the fingerprint it it is passed
             if (!$this->dsToken->error && !strlen($fingerprint_hash)) $fingerprint_hash = $this->core->system->getRequestFingerPrint()['hash'];
 
@@ -4810,7 +4904,8 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             } elseif ($time > 0 && ((new DateTime())->getTimestamp()) - (new DateTime($retToken[0]['dateInsert']))->getTimestamp() >= $time) {
                 $this->core->errors->add(['getDSToken' => 'Token expired']);
             } elseif (isset($retToken[0]['JSONZIP'])) {
-                $ret = json_decode($this->uncompress($retToken[0]['JSONZIP']), true);
+                $ret = $this->unpackDSTokenData($retToken[0]['JSONZIP']);
+                if($ret===null) $this->core->errors->add(['getDSToken' => 'Token content can not be read.']);
             }
             $this->core->__p->add('getDSToken', '', 'endnote');
             return $ret;
@@ -4828,8 +4923,9 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             // Check if object has been created
             if (null === $this->dsToken) if(!$this->createDSToken()) return;
 
-            // Return deleted records
-            return($this->dsToken->deleteByKeys($token));
+            // Return deleted records. Since 8.5.38 the entity may be stored under dsTokenKey($token)
+            $row = $this->fetchDSTokenRow($token);
+            return($this->dsToken->deleteByKeys(($row['KeyName']??null) ?: $token));
         }
 
         /**
@@ -4842,13 +4938,17 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             // Check if object has been created
             if (null === $this->dsToken) if(!$this->createDSToken()) return;
 
-            $retToken = $this->dsToken->fetchByKeys($token);
+            $row = $this->fetchDSTokenRow($token);
 
-            if(count($retToken)) {
-                $retToken[0]['JSONZIP'] = $this->compress(json_encode($data));
-                $ret = $this->dsToken->createEntities($retToken[0]);
-                if(count($ret)) {
-                    return(json_decode($this->uncompress($ret[0]['JSONZIP']), true));
+            if($row) {
+                // an entity already protected stays protected, whatever the switch
+                $secure = $this->dsTokensSecureEnabled() || strncmp((string)($row['JSONZIP']??''),self::DS_TOKEN_DATA_PREFIX,strlen(self::DS_TOKEN_DATA_PREFIX))===0;
+                $packed = $this->packDSTokenData($data,$secure);
+                if($packed===false) { $this->core->errors->add(['updateDSToken' => 'security-ds-token-not-encrypted: the data keys are missing']); return []; }
+                $row['JSONZIP'] = $packed;
+                $ret = $this->dsToken->createEntities($row);
+                if(is_array($ret) && count($ret)) {
+                    return($this->unpackDSTokenData($ret[0]['JSONZIP']) ?? []);
                 }
             }
             return [];
@@ -4870,10 +4970,10 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
 
             // Check if object has been created
             if (null === $this->dsToken) if(!$this->createDSToken()) return;
-            $retToken = $this->dsToken->fetchByKeys($token);
-            if(($retToken ?? false) && is_array($retToken) && count($retToken )) {
-                $retToken[0]['status'] = 0;
-                $ret = $this->dsToken->createEntities($retToken[0]);
+            $row = $this->fetchDSTokenRow($token);
+            if($row) {
+                $row['status'] = 0;
+                $ret = $this->dsToken->createEntities($row);
                 if(($ret ?? false) && is_array($ret) && count($ret)) {
                     return(true);
                 }
@@ -4895,19 +4995,28 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                     $fingerprint_hash = $this->core->system->getRequestFingerPrint()['hash'];
                 $record['dateInsert'] = "now";
                 $record['fingerprint'] = $fingerprint_hash;
-                $record['JSONZIP'] = $this->compress(json_encode($data));
+                $secure = $this->dsTokensSecureEnabled();
+                $record['JSONZIP'] = $this->packDSTokenData($data,$secure);
+                if($record['JSONZIP']===false) {
+                    // fails closed: never a token whose content anybody can read when the switch asks for it
+                    $this->core->errors->add(['setDSToken' => 'security-ds-token-not-encrypted: core.security.ds_tokens_secure is on but the data keys are missing']);
+                    return $ret;
+                }
                 $record['prefix'] = $prefix;
                 $record['secondsToExpire'] = $time_expiration;
                 $record['status'] = 1;
                 $record['User'] = $data['KeyName']??null;
                 $record['ip'] = $this->core->system->ip;
-                $record['token'] = $this->core->config->get('DataStoreSpaceName') . '__' . $prefix . '__' . sha1(json_encode($record) . date('Ymdhis'));
+                $token = $this->core->config->get('DataStoreSpaceName') . '__' . $prefix . '__' . sha1(json_encode($record) . date('Ymdhis'));
+                // since 8.5.38: with core.security.ds_tokens_secure the entity is stored under a hash of the token, so
+                // whoever reads the entities gets no token
+                $record['token'] = $secure ? $this->dsTokenKey($token) : $token;
 
                 $retEntity = $this->dsToken->createEntities($record);
                 if ($this->dsToken->error) {
                     $this->core->errors->add(['setDSToken' => $this->dsToken->errorMsg]);
-                } else {
-                    $ret = $retEntity[0]['KeyName'];
+                } elseif(is_array($retEntity) && count($retEntity)) {
+                    $ret = $token;
                 }
             }
             return $ret;
@@ -6468,6 +6577,9 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             // without keys get() never deletes: an encrypted entry answers false (gzuncompress fails), a plain one its value
             $value = $this->get($key,$expireTime,$hash);
             if($value!==false) return $value;
+            // since 8.5.38: the @gzuncompress of an encrypted entry is expected here; it must not reach the shutdown
+            // handler as 'gzuncompress() failed. Potential wrong credentials...'
+            error_clear_last();
             $security = $this->core->security ?? null;
             $keys = (is_object($security) && method_exists($security,'sensitiveCacheKeys')) ? $security->sensitiveCacheKeys() : null;
             if(!$keys) return null;
