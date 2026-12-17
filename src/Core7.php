@@ -1,8 +1,9 @@
 <?php
 // CLOUD Documentum:
 //   DevGroup: /cf/products/cloud-development
+//   Solution: backend-core-php8
 //   DevUnit: /php/classes/Core7/CoreSecurity, /php/classes/Core7/CoreCache, /cloud-development/frameworks/php
-//   Activities: 5630949161435136, 4822239115739136, 6651158731161600, 5125911624286208, 4711077778817024
+//   Activities: 5630949161435136, 4822239115739136, 6651158731161600, 5125911624286208, 4711077778817024, 6343560823832576
 /**
  * Core classes developed in ^PHP8.1 to be used to develop APIs, Scripts, Web Pages
  *
@@ -172,7 +173,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.42';  // 2026-12-12
+        var $_version = '8.5.43';  // 2026-12-17
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */
@@ -4031,7 +4032,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
             if(!$erp_user || !is_string($erp_user)) {
                 $erp_user = $this->core->config->get('core.erp.user_id.'.$erp_platform_id);
                 if(!$this->core->config->get('core.erp.platform_id') || $this->core->config->get('core.erp.platform_id')!=$erp_platform_id) {
-                    $erp_user = $this->core->security->getGoogleUserEmailAccount();
+                    $erp_user = $this->core->security->getGoogleEmailAccount();
                 }
                 if(!$erp_user) return($this->addError('readERPSecretVars(..) missing function-var($erp_platform_id) or config-var(core.erp.platform_id)'));
             }
@@ -4268,19 +4269,19 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
                 if(!$user) return($this->addError("getGoogleEmailAccount() has not found an active user with '{$gcloud_auth_list}'. Verify the programming of this method"));
                 return $user;
             } else {
+                // Read the email of the default service account from its leaf path of the metadata server. The directory path
+                // 'instance/service-accounts' (no trailing slash) answers 301, and google/auth >= 1.56.1 disables redirects in the
+                // handler used by Metadata, so reading the directory throws "Unexpected redirect response (HTTP 301)".
+                $path = 'instance/service-accounts/default/email';
                 try {
-
-                    //get user using service account of the the server
                     $metadata = new Google\Cloud\Core\Compute\Metadata();
-                    $metaparts = explode('/',$metadata->get('instance/service-accounts'));
-
-                    //some times the service returns "default/\n<Service Account>" instead the name of the service directly
-                    $user = ($metaparts[0]=='default')?trim($metaparts[1]):$metaparts[0];
-
-                    // return the user calculated
+                    $user = trim((string)$metadata->get($path));
+                    if(!$user) return($this->addError("getGoogleEmailAccount() has received an empty email from the metadata server reading '{$path}'"));
                     return $user;
-                } catch (Exception $e) {
-                    return($this->addError("getGoogleUserEmailAccount() has produced an error in metadata call: ".$e->getMessage()));
+                } catch (\Throwable $e) {
+                    // \Throwable, as the other external reads of CoreSecurity (useCacheKeysSecret()): an Error of the HTTP stack must
+                    // become an error of this method, not a fatal of the request
+                    return($this->addError("getGoogleEmailAccount() has produced an error in metadata call reading '{$path}': ".$e->getMessage()));
                 }
             }
         }
