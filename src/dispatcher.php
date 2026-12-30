@@ -2,7 +2,21 @@
 // CLOUD Documentum:
 //   DevGroup: /cf/products/cloud-development
 //   DevUnit: /cloud-development/frameworks/php
-//   Activities: 4822239115739136
+//   Activities: 4822239115739136, 4853987413327872
+//region EDGE GUARD
+// Since 8.5.44. OFF by default: without the environment variables CF_EDGE_MODE / CF_EDGE_KEY_SHA256 nothing is loaded.
+// It only acts in App Engine. A missing or broken file never stops the request. See class/CoreEdgeGuard.php
+if(getenv('CF_EDGE_MODE') || getenv('CF_EDGE_KEY_SHA256')) {
+    try {
+        @include_once __DIR__ . '/class/CoreEdgeGuard.php';
+        CoreEdgeGuard::dispatch();
+    } catch (\Throwable) {
+        unset($_SERVER['HTTP_CF_EDGE_KEY'], $_ENV['HTTP_CF_EDGE_KEY']);
+        @file_put_contents('php://stderr', '{"severity":"ERROR","message":"CF_EDGE_ERROR","component":"edge-guard","reason":"not-loaded"}'."\n");
+    }
+}
+//endregion
+
 //region CONTROL OPTIONS METHOD
 if (($_SERVER['REQUEST_METHOD']??'')=='OPTIONS') {
     $_origin = ((array_key_exists('HTTP_ORIGIN',$_SERVER) && strlen($_SERVER['HTTP_ORIGIN'])) ? preg_replace('/\/$/', '', $_SERVER['HTTP_ORIGIN']) : '*');

@@ -173,7 +173,7 @@ if (!defined("_CLOUDFRAMEWORK_CORE_CLASSES_")) {
     final class Core7
     {
         // Version of the Core7 CloudFrameWork
-        var $_version = '8.5.43';  // 2026-12-17
+        var $_version = '8.5.44';  // 2026-12-30
         /** @var CorePerformance $__p */
         var  $__p;
         /** @var CoreIs $is */

@@ -1441,6 +1441,41 @@ $this->core->logs->add($this->core->system->maskUrl($url), 'audit');</code></pre
 <p>gcloud iam service-accounts keys delete OLD_KEY_ID \</p>
 <p>  --iam-account=my-api@my-project.iam.gserviceaccount.com</code></pre></p>
 
+<h3 id="block-the-direct-access-to-app-engine-since-8544">Block the Direct Access to App Engine (since 8.5.44)</h3>
+
+<p>With a load balancer and Cloud Armor in front of App Engine, the service still answers in <code>https://{service}-dot-{project}.appspot.com</code>, and that way skips Cloud Armor. When the App Engine ingress can not be restricted (it can also stop your cron jobs and queues), <code>dispatcher.php</code> can tell both ways apart, before loading anything else.</p>
+
+<p>The load balancer adds the request header <code>Cf-Edge-Key</code> with a secret random key (it has to <strong>replace</strong> the one sent by the caller). The application only knows its SHA-256.</p>
+
+<table>
+<thead><tr><th>Environment variable</th><th>Value</th><th>Default</th></tr></thead>
+<tbody>
+<tr><td><code>CF_EDGE_MODE</code></td><td><code>off</code>, <code>log</code> (logs each direct request and lets it go on) or <code>enforce</code> (answers <code>403</code>)</td><td><code>off</code></td></tr>
+<tr><td><code>CF_EDGE_KEY_SHA256</code></td><td>SHA-256 of the key (64 hex characters), or two separated by a comma while you rotate it</td><td>none</td></tr>
+<tr><td><code>CF_EDGE_LOCAL_TEST</code></td><td><code>1</code> to test it in a local server. Ignored in App Engine, Cloud Run and Cloud Functions</td><td>none</td></tr>
+</tbody>
+</table>
+
+<p>They are environment variables, not config-vars: the guard runs before <code>config.json</code> is read. <strong>Without them nothing changes.</strong> It only acts in App Engine: in a local server, Cloud Run or Cloud Functions it is skipped.</p>
+
+<pre><code class="language-bash">openssl rand -hex 32                                # the key, for the load balancer
+printf '%s' "$KEY" | shasum -a 256 | cut -d' ' -f1  # its SHA-256, for app.yaml (printf: echo adds a line break)</code></pre>
+
+<pre><code class="language-yaml">env_variables:
+  CF_EDGE_MODE: "log"
+  CF_EDGE_KEY_SHA256: "&lt;sha-256 of the key&gt;"</code></pre>
+
+<p>A request is allowed with the right key, from a queue (<code>X-Appengine-QueueName</code>), from a cron (<code>X-Appengine-Cron</code>), or when it is a call of App Engine to the instance (<code>/_ah/warmup</code>, <code>/_ah/start</code>, <code>/_ah/stop</code>, <code>/_ah/mail/...</code>, <code>/_ah/bounce</code> from its internal IP <code>0.1.0.x</code>). App Engine removes those headers from the requests of the internet. Anything else is <strong>direct</strong>.</p>
+
+<ul>
+<li><strong>Start with <code>log</code></strong> and read what would be blocked: <code>jsonPayload.component="edge-guard" AND jsonPayload.message="CF_EDGE_DIRECT"</code>. Each entry has the reason, method, host, path (without query, emails nor long segments) and IP; never the key nor its hash.</li>
+<li><strong>When in doubt it does not block.</strong> An unknown mode or a malformed hash (also one of two) behaves as <code>off</code> and logs <code>CF_EDGE_MISCONFIGURED</code>, at most every 5 minutes per instance. An error of the guard logs <code>CF_EDGE_ERROR</code> and the request goes on.</li>
+<li><strong>Rotation:</strong> add the new hash as the second one and deploy; change the key in the load balancer; remove the old hash and deploy.</li>
+<li>With any of the first two variables, in App Engine the header is removed from <code>$_SERVER</code>, so <code>getHeaders()</code> does not return it. PHP still gives it in <code>getenv('HTTP_CF_EDGE_KEY')</code> and <code>getallheaders()</code>: do not log nor return those.</li>
+<li><code>CoreEdgeGuard::$result</code> has the result of the request (<code>mode</code>, <code>allow</code>, <code>reason</code>, <code>key</code>, <code>block</code>), or <code>null</code> when the guard did not act.</li>
+<li><code>mcp-server.php</code>, used directly as the entry point, is not covered.</li>
+</ul>
+
 <h3>Secure Data in Datastore</h3>
 
 <pre><code>// Use namespaces to separate environments

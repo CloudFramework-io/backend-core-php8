@@ -1469,6 +1469,40 @@ gcloud iam service-accounts keys delete OLD_KEY_ID \
   --iam-account=my-api@my-project.iam.gserviceaccount.com
 ```
 
+### Block the Direct Access to App Engine (since 8.5.44)
+
+With a load balancer and Cloud Armor in front of App Engine, the service still answers in `https://{service}-dot-{project}.appspot.com`, and that way skips Cloud Armor. When the App Engine ingress can not be restricted (it can also stop your cron jobs and queues), `dispatcher.php` can tell both ways apart, before loading anything else.
+
+The load balancer adds the request header `Cf-Edge-Key` with a secret random key (it has to **replace** the one sent by the caller). The application only knows its SHA-256.
+
+| Environment variable | Value | Default |
+|----------------------|-------|---------|
+| `CF_EDGE_MODE` | `off`, `log` (logs each direct request and lets it go on) or `enforce` (answers `403`) | `off` |
+| `CF_EDGE_KEY_SHA256` | SHA-256 of the key (64 hex characters), or two separated by a comma while you rotate it | none |
+| `CF_EDGE_LOCAL_TEST` | `1` to test it in a local server. Ignored in App Engine, Cloud Run and Cloud Functions | none |
+
+They are environment variables, not config-vars: the guard runs before `config.json` is read. **Without them nothing changes.** It only acts in App Engine: in a local server, Cloud Run or Cloud Functions it is skipped.
+
+```bash
+openssl rand -hex 32                                # the key, for the load balancer
+printf '%s' "$KEY" | shasum -a 256 | cut -d' ' -f1  # its SHA-256, for app.yaml (printf: echo adds a line break)
+```
+
+```yaml
+env_variables:
+  CF_EDGE_MODE: "log"
+  CF_EDGE_KEY_SHA256: "<sha-256 of the key>"
+```
+
+A request is allowed with the right key, from a queue (`X-Appengine-QueueName`), from a cron (`X-Appengine-Cron`), or when it is a call of App Engine to the instance (`/_ah/warmup`, `/_ah/start`, `/_ah/stop`, `/_ah/mail/...`, `/_ah/bounce` from its internal IP `0.1.0.x`). App Engine removes those headers from the requests of the internet. Anything else is **direct**.
+
+- **Start with `log`** and read what would be blocked: `jsonPayload.component="edge-guard" AND jsonPayload.message="CF_EDGE_DIRECT"`. Each entry has the reason, method, host, path (without query, emails nor long segments) and IP; never the key nor its hash.
+- **When in doubt it does not block.** An unknown mode or a malformed hash (also one of two) behaves as `off` and logs `CF_EDGE_MISCONFIGURED`, at most every 5 minutes per instance. An error of the guard logs `CF_EDGE_ERROR` and the request goes on.
+- **Rotation:** add the new hash as the second one and deploy; change the key in the load balancer; remove the old hash and deploy.
+- With any of the first two variables, in App Engine the header is removed from `$_SERVER`, so `getHeaders()` does not return it. PHP still gives it in `getenv('HTTP_CF_EDGE_KEY')` and `getallheaders()`: do not log nor return those.
+- `CoreEdgeGuard::$result` has the result of the request (`mode`, `allow`, `reason`, `key`, `block`), or `null` when the guard did not act.
+- `mcp-server.php`, used directly as the entry point, is not covered.
+
 ### Secure Data in Datastore
 
 ```php
