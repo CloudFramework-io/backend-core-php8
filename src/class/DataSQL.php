@@ -34,6 +34,8 @@ class DataSQL
     private $queryWhere = [];
     /** Un builder de ESTA operacion fallo. Distinto de $error, que puede venir heredado. */
     private $build_error = false;
+    /** @var array warnings of core.sql.strict already sent in this request */
+    private static $strict_logged = [];
     private $extraWhere = '';
     private $virtualFields = [];
     private $groupBy = '';
@@ -251,7 +253,11 @@ class DataSQL
             foreach ($keysWhere as $keyWhere) {
                 if(!is_array($keyWhere)) $keyWhere = [$keyWhere];
                 if($values) $values.=', ';
-                if($key[1]=='int') $values.='%s';
+                if($key[1]=='int') {
+                    // a numeric key requires a number. Task 5554145365065728
+                    if(!$this->isSqlNumber($keyWhere[$i]??null)) return $this->addError($key[0].' requires a numeric value');
+                    $values.='%s';
+                }
                 else $values.="'%s'";
                 $params[] = $keyWhere[$i];
             }
@@ -672,6 +678,12 @@ class DataSQL
     public function delete($data) {
         if(!is_array($data) ) return($this->addError('delete($data) $data has to be an array with key->value'));
 
+        // Only fields of the model. Task 5554145365065728
+        if(!$this->use_mapping)
+            foreach (isset($data[0])?$data:[$data] as $record)
+                foreach (array_keys((array)$record) as $key)
+                    if(!isset($this->fields[$key])) return($this->addError('delete($data) $data contains a wrong key: '.$key));
+
         // Let's convert from Mapping into SQL fields
         if($this->use_mapping) {
             $mapdata = $data;
@@ -751,30 +763,65 @@ class DataSQL
      */
     function setOrder($field, $type='ASC') {$this->unsetOrder(); $this->addOrder($field, $type);}
     /**
-     * Add Order into a query with a new field
+     * Order of the query. It REPLACES the previous order (it always did: callers share the handler).
+     * Accepts rand(), field, table.field or a comma separated list, each one with optional ASC|DESC. Anything else is a
+     * SQL expression: use setOrderExpression() for the ones written in the code. Task 5554145365065728
      * @param $field
      * @param $type
      */
     function addOrder($field, $type='ASC') {
 
-        // Let's convert from Mapping into SQL fields
-        if(strtolower($field)=='rand()') $this->order = $field;
-        elseif(strpos($field,'.')!==null ) $this->order = $field.((strtoupper(trim($type))=='DESC')?' DESC':' ASC');
-        else {
-            if($this->use_mapping) {
-                if(isset($this->entity_schema['mapping'][$field]['field'])) $field = $this->entity_schema['mapping'][$field]['field'];
-            }
+        $field = trim(strval($field));
+        if(strtolower($field)=='rand()') { $this->order = $field; return; }
 
-            if(isset($this->fields[$field]))  {
-                if(strlen($this->order)) $this->order.=', ';
-                $this->order.= $this->entity_name.'.'.$field.((strtoupper(trim($type))=='DESC')?' DESC':' ASC');
-            } else {
-                $this->addBuildError($field.' does not exist to order by');
+        $item = '(?:\w+|`\w+`)(?:\.(?:\w+|`\w+`))?(?:\s+(?:ASC|DESC))?';
+        if(!preg_match("/^{$item}(?:\s*,\s*{$item})*$/iD",$field)) {
+            if($field==='' || preg_match('/;|--|#|\/\*|\b(select|union|into|sleep|benchmark|get_lock|load_file|extractvalue|updatexml)\b/i',$field)) {
+                $this->addBuildError('order not allowed in '.$this->entity_name);
+                return;
+            }
+            if(!$this->strictAllows('order-expression','order')) {
+                $this->addBuildError('order expression not allowed in '.$this->entity_name.': use setOrderExpression()');
+                return;
             }
         }
-
+        $this->order = $field.((strtoupper(trim($type))=='DESC')?' DESC':' ASC');
     }
 
+    /**
+     * Order by a SQL expression WRITTEN IN THE CODE. Never pass it a value coming from the request. Task 5554145365065728
+     * @param string $sql Ex: "(status='open') DESC, id DESC"
+     */
+    function setOrderExpression(string $sql) { $this->order = $sql; }
+
+    /**
+     * Whether a value is a number. Task 5554145365065728
+     */
+    private function isSqlNumber($value): bool
+    {
+        return is_int($value) || is_float($value) || (is_string($value) && is_numeric($value));
+    }
+
+    /**
+     * Uses to be reviewed in the applications, governed by the config var core.sql.strict:
+     * 'log' (default) lets them through and leaves a warning, 'enforce' rejects them, 'off' does nothing.
+     * The warning never carries the value. Task 5554145365065728
+     * @return bool true if the use can continue
+     */
+    private function strictAllows(string $case, string $field): bool
+    {
+        $mode = strtolower(strval($this->core->config->get('core.sql.strict') ?: 'log'));
+        if($mode=='off') return true;
+        $id = "{$case}:{$this->entity_name}.{$field}";
+        if(!isset(self::$strict_logged[$id])) {
+            self::$strict_logged[$id] = true;
+            $from = '';
+            foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS,12) as $step)
+                if(isset($step['file']) && $step['file']!=__FILE__) { $from = basename($step['file']).':'.$step['line']; break; }
+            $this->core->logs->sendToSysLog("DataSQL strict [{$mode}] {$id} {$from}",'warning');
+        }
+        return $mode!='enforce';
+    }
 
     /**
      * Constructs a SQL WHERE clause and its associated parameters based on the provided conditions.
@@ -863,25 +910,32 @@ class DataSQL
                     break;
                 default:
 
-                    // skip null filters — no añade condición al WHERE                                                                                                            
-                    if($value === null) continue 2;  
+                    // null filter: it adds no condition (see core.sql.strict). '__null__' asks for IS NULL
+                    if($value === null) {
+                        if(!$this->strictAllows('null-filter',$key)) return $this->addError($key.' has a null filter: use __null__');
+                        continue 2;
+                    }
 
                     // IN
                     if(is_array($value)) {
                         if($this->fields[$key]=='int') {
+                            // every element has to be a number, or a list of them. Task 5554145365065728
+                            $numbers = [];
+                            foreach ($value as $item) foreach (is_string($item)?explode(',',$item):[$item] as $number) {
+                                if(is_string($number) && in_array(strtolower(trim($number)),['true','false'],true)) $number = strtolower(trim($number))=='true';
+                                if(is_bool($number)) $number = intval($number);
+                                if(!$this->isSqlNumber($number)) return $this->addError($key.' requires numeric values');
+                                $numbers[] = $number;
+                            }
+                            if(!$numbers) return $this->addError($key.' has an empty list of values');
                             $where.="{$this->entity_name}.{$key} IN (%s)";
-                            $params[] = implode(',',$value);
+                            $params[] = implode(',',$numbers);
                         }
                         else {
-                            // Securing slashed
-                            $value = array_map(function($str) {
-                                return addslashes($str);
-                            }, $value);
-
-                            // Add an IN
-                            $where.="{$this->entity_name}.{$key} IN ('".implode("','",$value)."')";
-                            //$params[] = implode("','",$value);
-
+                            // every element is a parameter. Task 5554145365065728
+                            if(!$value) $value = [''];
+                            $where.="{$this->entity_name}.{$key} IN (".implode(',',array_fill(0,count($value),"'%s'")).")";
+                            foreach ($value as $item) $params[] = $item;
                         }
                     }
                     // =
@@ -904,6 +958,12 @@ class DataSQL
                                 $comp='!=';
                                 $value = str_replace('!=','',$value);
                             }
+
+                            // a value that is not a number loses characters, or the whole condition (see core.sql.strict)
+                            if(is_bool($value)) {
+                                if($value===false && !$this->strictAllows('false-filter',$key)) $value = 0;
+                            } elseif(!$this->isSqlNumber($value) && !$this->strictAllows('not-numeric-filter',$key))
+                                return $this->addError($key.' requires a numeric value');
 
                             if(preg_match('/[^0-9\+\-\.]/',$value))
                                 $value = preg_replace('/[^0-9\+\-\.]/','',$value);

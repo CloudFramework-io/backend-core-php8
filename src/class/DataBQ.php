@@ -1029,9 +1029,11 @@ if (!defined ("_DATABQCLIENT_CLASS_") ) {
          */
         function addOrder($field, $type='ASC') {
 
-            // Let's convert from Mapping into SQL fields
+            // Only rand(), field, table.field or a list of them. Task 5554145365065728
+            $field = trim(strval($field));
+            $item = '(?:\w+|`[\w.-]+`)(?:\.(?:\w+|`\w+`))*(?:\s+(?:ASC|DESC))?';
             if(strtolower($field)=='rand()') $this->order = $field;
-            elseif(strpos($field,'.')!==null ) $this->order = $field.((strtoupper(trim($type))=='DESC')?' DESC':' ASC');
+            elseif(preg_match("/^{$item}(?:\s*,\s*{$item})*$/iD",$field)) $this->order = $field.((strtoupper(trim($type))=='DESC')?' DESC':' ASC');
             else {
                 if($this->use_mapping) {
                     if(isset($this->entity_schema['mapping'][$field]['field'])) $field = $this->entity_schema['mapping'][$field]['field'];

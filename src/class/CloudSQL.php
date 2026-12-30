@@ -476,30 +476,23 @@ if (!defined ("_MYSQLI_CLASS_") ) {
          * @return array|mixed|string|string[]|null
          */
         function joinQueryValues($q,$values) {
-            if(!is_array($values)) $values = array($values);
-            if(count($values)==0) return($q); // Empty array to join.
+            // Single pass, so that every value is stored exactly as it was sent. Task 5554145365065728
+            $values = array_values(is_array($values) ? $values : [$values]);
+            $i = 0;
+            return preg_replace_callback('/%s/', function ($m) use (&$i, $values) {
+                if ($i >= count($values)) return $m[0];
+                return (string)$this->scapeValue((string)($values[$i++] ?? ''));
+            }, $q);
+        }
 
-            $joins = array();
-            foreach ($values as $key => $value) {
-                if($value && strpos($value,'\\')) {
-                    $value = str_replace('\\','\\\\',$value);
-                }
-                $joins[] = $this->scapeValue($value);
-            }
-
-            // Execute replacements
-            if($joins)foreach ($joins as $join) {
-                if($join && strpos($join,'$0')!=false) {
-                    $join = str_replace('$0','__dollar_cero__',$join);
-                    $q = preg_replace('/%s/',$join,$q,1);
-                    $q = str_replace('__dollar_cero__','$0',$q);
-                } else {
-                    $q = preg_replace('/%s/',$join??'',$q,1);
-                }
-            }
-
-            //return string with replacements
-            return($q);
+        /**
+         * Whether a value can be written without quotes in a numeric field: a number, a boolean, empty (NULL) or one of the words NULL, TRUE, FALSE, DEFAULT. Task 5554145365065728
+         * @param mixed $value
+         * @return bool
+         */
+        private function isSqlNumber($value): bool {
+            if($value===null || is_bool($value) || is_int($value) || is_float($value)) return true;
+            return is_string($value) && ($value==='' || is_numeric($value) || in_array(strtolower($value),['null','true','false','default'],true));
         }
 
         /**
@@ -872,6 +865,20 @@ if (!defined ("_MYSQLI_CLASS_") ) {
                         if(!isset($fieldTypes)) $fieldTypes = [];
                         $this->setError("Wrong data array. $field does not exist in table {$table}: ".implode(',',array_keys($fieldTypes)));
                         return(false);
+                    }
+
+                    // Writes: a numeric field requires a number and a delete only accepts equality. Task 5554145365065728
+                    if(in_array($action,['insert','insertRecord','replace','replaceRecord','update','updateRecord','delete','deleteRecord'],true)) {
+                        $_v = $data[$field] ?? null;
+                        if($fieldTypes[$field]['isNum'] && !$this->isSqlNumber($_v)) {
+                            $this->setError("Field {$field} of {$table} requires a numeric value");
+                            return false;
+                        }
+                        if(in_array($action,['delete','deleteRecord'],true) && (is_array($_v)
+                                || preg_match('/%|^\[\[| _(or|and)_|^_(no)?empty_$/i',strval($_v)))) {
+                            $this->setError("Field {$field} of {$table} has a value not allowed in a delete");
+                            return false;
+                        }
                     }
 
                     $sep = (isset($tables[$table]['insertFields']) && (strlen($tables[$table]['insertFields']))?",":"");
